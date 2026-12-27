@@ -1,0 +1,730 @@
+//! The page itself: drawn pages or flowing text, selection, and the tools
+//! that appear beside a selection.
+//!
+//! `geometry` knows where things are, `flow` lays out text, `bars` holds the
+//! controls around them. This file keeps the scroll position, pictures and
+//! pointer, and puts it all on screen.
+
+mod bars;
+pub mod flow;
+pub mod geometry;
+
+use std::{
+    collections::HashMap,
+    ops::Range,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use gpui_kit::{component::scroll::ScrollableElement, prelude::*, *};
+use promto_kit::{Loader, chip_on, icon};
+
+use self::{
+    flow::{FlowLayout, Look},
+    geometry::{GAP, MARGIN, Stack, bands, nearest, word_at},
+};
+use super::{
+    model::{AppModel, ModelEvent, act, on_click},
+    style::{self, hsla, motion},
+};
+use crate::{
+    action::{Action, Cmd},
+    color::{Picture, Rgb},
+    doc::{
+        self, Kind,
+        engine::{Shot, Tint},
+    },
+    state::{Selection, Spot, Zoom},
+};
+
+/// No picture wider than this, whatever the zoom, to bound memory.
+const MAX_PIXELS: u32 = 4096;
+/// The width of flowing text at the usual size.
+const COLUMN: f32 = 700.0;
+/// Space around flowing text when it is shown as a sheet.
+const SHEET: f32 = 44.0;
+/// Pages drawn sooner than this need no animation.
+const PATIENCE: Duration = Duration::from_millis(250);
+
+pub struct Reader {
+    model: Entity<AppModel>,
+    focus: FocusHandle,
+    /// Key of the book everything below belongs to.
+    book: String,
+    scroll: ScrollHandle,
+    jump: Option<usize>,
+
+    pictures: HashMap<usize, (Shot, Arc<RenderImage>)>,
+    dropped: Vec<Arc<RenderImage>>,
+    asked: Vec<Shot>,
+    /// The page on screen has had no picture since then.
+    waiting: Option<Instant>,
+    stack: Option<Stack>,
+    /// Page at the top of the window and how far down it, to hold the place
+    /// when the zoom or window changes.
+    anchor: (usize, f32),
+
+    flow: Option<FlowLayout>,
+    flow_page: Option<usize>,
+
+    /// Top left of the content on screen, as last drawn.
+    origin: Point<Pixels>,
+    view: Bounds<Pixels>,
+    press: Option<Press>,
+    /// Around the selection on screen.
+    chosen: Option<Bounds<Pixels>>,
+    tools_width: Pixels,
+    _subscriptions: [Subscription; 2],
+}
+
+struct Press {
+    at: Point<Pixels>,
+    now: Point<Pixels>,
+    dragging: bool,
+}
+
+/// What to paint, worked out before painting starts.
+#[derive(Default)]
+struct Scene {
+    fills: Vec<(Bounds<Pixels>, Hsla, Pixels)>,
+    pictures: Vec<(Bounds<Pixels>, Arc<RenderImage>)>,
+    frames: Vec<(Bounds<Pixels>, Hsla)>,
+    marks: Vec<(Bounds<Pixels>, Hsla)>,
+    /// Paint the laid-out text at this place.
+    text: Option<Point<Pixels>>,
+    cursor: Option<Hitbox>,
+}
+
+impl Reader {
+    pub fn new(model: Entity<AppModel>, focus: FocusHandle, cx: &mut Context<Self>) -> Self {
+        let subscriptions = [
+            cx.observe(&model, |this, model, cx| {
+                // Take what is meant for the view before the next drawing.
+                let (key, jump) = model.update(cx, |m, _| {
+                    let book = m.state.book.as_mut();
+                    book.map_or((String::new(), None), |b| (b.info.key.clone(), b.jump.take()))
+                });
+                if this.book != key {
+                    this.forget(key);
+                }
+                this.jump = jump.or(this.jump);
+                cx.notify();
+            }),
+            cx.subscribe(&model, |this, _, event: &ModelEvent, cx| {
+                if let ModelEvent::Shot(key, shot, picture) = event
+                    && *key == this.book
+                    && let Some(image) = render_image(picture)
+                {
+                    let old = this.pictures.insert(shot.page, (*shot, image));
+                    this.dropped.extend(old.map(|(_, i)| i));
+                    cx.notify();
+                }
+            }),
+        ];
+        Self {
+            model,
+            focus,
+            book: String::new(),
+            scroll: ScrollHandle::new(),
+            jump: None,
+            pictures: HashMap::new(),
+            dropped: Vec::new(),
+            asked: Vec::new(),
+            waiting: None,
+            stack: None,
+            anchor: (0, 0.0),
+            flow: None,
+            flow_page: None,
+            origin: Point::default(),
+            view: Bounds::default(),
+            press: None,
+            chosen: None,
+            tools_width: px(480.0),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn forget(&mut self, key: String) {
+        self.book = key;
+        self.scroll = ScrollHandle::new();
+        self.dropped.extend(self.pictures.drain().map(|(_, (_, i))| i));
+        self.asked.clear();
+        (self.waiting, self.stack, self.flow, self.flow_page) = (None, None, None, None);
+        (self.press, self.chosen, self.jump) = (None, None, None);
+        self.anchor = (0, 0.0);
+    }
+
+    fn is_flowing(&self, cx: &App) -> bool {
+        self.model.read(cx).state.book.as_ref().is_some_and(|b| b.is_flowing())
+    }
+
+    /// Where a point on screen is in the text.
+    fn spot_at(&self, at: Point<Pixels>, near: bool, cx: &App) -> Option<Spot> {
+        let b = self.model.read(cx).state.book.as_ref()?;
+        let at = at - self.origin;
+        if b.is_flowing() {
+            return self.flow.as_ref()?.index_at(at, near).map(|i| (b.page, i));
+        }
+        let (page, [x, y]) = self.stack.as_ref()?.nearest_page(f32::from(at.x), f32::from(at.y));
+        nearest(b.texts.get(page)?.as_ref()?, x, y, near).map(|i| (page, i))
+    }
+
+    // The pointer: drag to select, double-click for a word, click to clear
+
+    fn pressed(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        if e.click_count == 2 {
+            self.press = None;
+            let Some((page, at)) = self.spot_at(e.position, false, cx) else { return };
+            let book = self.model.read(cx).state.book.as_ref();
+            let word = book.and_then(|b| b.shown_chars(page)).and_then(|c| word_at(c, at));
+            if let Some(w) = word {
+                self.select(Some(Selection { from: (page, w.start), to: (page, w.end), done: true }), cx);
+            }
+            return;
+        }
+        self.press = Some(Press { at: e.position, now: e.position, dragging: false });
+    }
+
+    fn moved(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(press) = &mut self.press else { return };
+        press.now = at;
+        if !press.dragging {
+            let away = at - press.at;
+            if f32::from(away.x).hypot(f32::from(away.y)) < 3.0 {
+                return;
+            }
+            press.dragging = true;
+            // Start from where the button went down, not where the drag was noticed.
+            let from = press.at;
+            let start = self.spot_at(from, false, cx);
+            self.select(start.map(|s| Selection { from: s, to: s, done: false }), cx);
+        }
+        self.extend(false, cx);
+    }
+
+    fn extend(&mut self, done: bool, cx: &mut Context<Self>) {
+        let Some(press) = &self.press else { return };
+        let now = self.model.read(cx).state.book.as_ref().and_then(|b| b.selection);
+        if let Some(sel) = now
+            && let Some(to) = self.spot_at(press.now, true, cx)
+        {
+            let next = Selection { to, done, ..sel };
+            if next != sel {
+                self.select(Some(next), cx);
+            }
+        }
+    }
+
+    fn released(&mut self, cx: &mut Context<Self>) {
+        match &self.press {
+            Some(p) if p.dragging => self.extend(true, cx),
+            Some(_) if self.model.read(cx).state.book.as_ref().is_some_and(|b| b.selection.is_some()) => {
+                self.select(None, cx);
+            }
+            _ => {}
+        }
+        self.press = None;
+    }
+
+    fn select(&self, selection: Option<Selection>, cx: &mut Context<Self>) {
+        act(&self.model, Action::Select(selection), cx);
+    }
+
+    // Working out what to draw. These run while GPUI is laying out the frame,
+    // so anything that changes the state waits until it is done.
+
+    fn later(&self, action: Action, cx: &mut Context<Self>) {
+        let model = self.model.clone();
+        cx.defer(move |cx| act(&model, action, cx));
+    }
+
+    /// Size the pages for a window this big, and scroll to where we should be.
+    fn arrange_pages(&mut self, view: Size<Pixels>, cx: &mut Context<Self>) -> Option<Size<Pixels>> {
+        let b = self.model.read(cx).state.book.as_ref()?;
+        let stack = Stack::new(&b.info.sizes, b.page, b.zoom, [f32::from(view.width), f32::from(view.height)]);
+        let seen = b.scale;
+        let to = if let Some(page) = self.jump.take() {
+            Some(stack.top(page.min(b.info.sizes.len() - 1)) - GAP)
+        } else if self.stack.as_ref().is_some_and(|old| (old.scale - stack.scale).abs() > 0.0005) {
+            Some(stack.from_anchor(self.anchor))
+        } else {
+            None
+        };
+        if let Some(y) = to {
+            // Keep the middle of the page in the middle when it is wider.
+            let x = (stack.width - f32::from(view.width)).max(0.0) / 2.0;
+            self.scroll.set_offset(point(px(-x), px(-y.max(0.0))));
+        }
+        if (stack.scale - seen).abs() > 0.0005 {
+            self.later(Action::ScaleSeen(stack.scale), cx);
+        }
+        let content = size(px(stack.width), px(stack.height));
+        self.stack = Some(stack);
+        Some(content)
+    }
+
+    fn pages_scene(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Scene {
+        let mut scene = Scene::default();
+        self.view = window.content_mask().bounds;
+        self.origin = bounds.origin;
+        self.chosen = None;
+        let Some(stack) = &self.stack else { return scene };
+        let s = &self.model.read(cx).state;
+        let Some(b) = &s.book else { return scene };
+        let t = s.theme();
+        let top = f32::from(self.view.top() - bounds.top()).max(0.0);
+        let bottom = top + f32::from(self.view.size.height);
+        let (first, last) = stack.showing(top, bottom);
+        self.anchor = stack.anchor(top);
+
+        let pixels = window.scale_factor();
+        let tint = Tint { paper: t.paper, ink: t.ink };
+        let shot = |page: usize| {
+            let width = (b.info.sizes[page][0] * stack.scale * pixels).round() as u32;
+            Shot { page, width: width.clamp(1, MAX_PIXELS), tint }
+        };
+        for page in first..=last {
+            let [x, y, w, h] = stack.place(page).map(px);
+            let rect = Bounds::new(bounds.origin + point(x, y), size(w, h));
+            scene.fills.push((rect, hsla(t.paper), px(3.0)));
+            if let Some((_, image)) = self.pictures.get(&page) {
+                scene.pictures.push((rect, image.clone()));
+            }
+            scene.frames.push((rect, hsla(t.border)));
+            let Some(text) = &b.texts[page] else { continue };
+            let on_screen = |z: [f32; 4]| {
+                let [l, t, r, b] = z.map(|v| px(v * stack.scale));
+                Bounds::from_corners(rect.origin + point(l, t), rect.origin + point(r, b))
+            };
+            for hit in found(&text.chars, &s.query) {
+                let boxes = bands(&text.boxes[hit]);
+                scene.marks.extend(boxes.into_iter().map(|z| (on_screen(z).dilate(px(1.0)), style::marker(&t))));
+            }
+            if let Some(range) = b.selection.and_then(|s| s.on_page(page, text.chars.len())) {
+                for z in bands(&text.boxes[range]) {
+                    let z = on_screen(z);
+                    scene.marks.push((z, hsla(t.accent).opacity(0.32)));
+                    self.chosen = Some(self.chosen.map_or(z, |r| r.union(&z)));
+                }
+            }
+        }
+
+        // Ask for what is on screen, then its neighbours, then drop the rest.
+        let near = first.saturating_sub(2)..=(last + 3).min(b.info.sizes.len() - 1);
+        let mut want: Vec<Shot> = near.clone().map(shot).collect();
+        want.sort_by_key(|z| (z.page < first || z.page > last, z.page < first, z.page));
+        let missing = (first..=last).any(|p| !self.pictures.contains_key(&p));
+        let current = stack.reading(b.page, top, bottom);
+        let page_seen = (current != b.page).then_some(current);
+
+        let far: Vec<usize> = self.pictures.keys().copied().filter(|p| !near.contains(p)).collect();
+        self.dropped.extend(far.iter().filter_map(|p| self.pictures.remove(p)).map(|(_, i)| i));
+        want.retain(|z| self.pictures.get(&z.page).is_none_or(|(have, _)| have != z));
+        if want != self.asked {
+            self.model.read(cx).want(want.clone());
+            self.asked = want;
+        }
+        if let Some(page) = page_seen {
+            self.later(Action::PageSeen(page), cx);
+        }
+        self.wait_for(missing, cx);
+        scene
+    }
+
+    /// Start or stop being patient about a missing picture.
+    fn wait_for(&mut self, missing: bool, cx: &mut Context<Self>) {
+        if !missing {
+            self.waiting = None;
+        } else if self.waiting.is_none() {
+            self.waiting = Some(Instant::now());
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(PATIENCE).await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            })
+            .detach();
+        }
+    }
+
+    fn overdue(&self) -> bool {
+        self.waiting.is_some_and(|t| t.elapsed() >= PATIENCE)
+    }
+
+    fn arrange_flow(&mut self, view: Size<Pixels>, sheet: bool, window: &Window, cx: &mut Context<Self>) -> Option<f32> {
+        let (page, here) = self.model.update(cx, |m, _| {
+            let b = m.state.book.as_mut()?;
+            let here = b.page;
+            Some((b.flow_page(here)?, here))
+        })?;
+        let s = &self.model.read(cx).state;
+        let (t, set) = (s.theme(), &s.settings);
+        let around = MARGIN + if sheet { SHEET } else { 0.0 };
+        let look = Look {
+            width: (f32::from(view.width) - 2.0 * around)
+                .min(COLUMN * (set.font_size / 18.0).max(0.8))
+                .max(80.0)
+                .round(),
+            font: style::font_named(&set.book_font, cx),
+            size: set.font_size,
+            line_height: set.line_height,
+            ink: t.ink,
+            paper: t.paper,
+            muted: t.ink.mix(t.paper, 0.4),
+        };
+        if self.flow.as_ref().is_none_or(|f| !Arc::ptr_eq(&f.page, &page) || f.look != look) {
+            self.flow = Some(FlowLayout::new(page, look, window, cx));
+        }
+        // A new page starts at its top, and so does one asked for by name.
+        if self.flow_page.replace(here) != Some(here) || self.jump.take().is_some() {
+            self.scroll.set_offset(Point::default());
+        }
+        self.flow.as_ref().map(|f| f.height)
+    }
+
+    fn flow_scene(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Scene {
+        let mut scene = Scene::default();
+        self.view = window.content_mask().bounds;
+        self.origin = bounds.origin;
+        self.chosen = None;
+        let Some(flow) = &self.flow else { return scene };
+        let s = &self.model.read(cx).state;
+        let Some(b) = &s.book else { return scene };
+        let t = s.theme();
+        for hit in found(&flow.page.chars, &s.query) {
+            scene.marks.extend(flow.bands(&hit).into_iter().map(|z| (z + bounds.origin, style::marker(&t))));
+        }
+        if let Some(range) = b.selection.and_then(|x| x.on_page(b.page, flow.page.chars.len())) {
+            for z in flow.bands(&range) {
+                let z = z + bounds.origin;
+                scene.marks.push((z, hsla(t.accent).opacity(0.32)));
+                self.chosen = Some(self.chosen.map_or(z, |r| r.union(&z)));
+            }
+        }
+        scene.text = Some(bounds.origin);
+        scene
+    }
+
+    /// Show a text pointer over text.
+    fn cursor(&self, window: &mut Window, cx: &App) -> Option<Hitbox> {
+        let at = window.mouse_position();
+        (self.view.contains(&at) && (self.press.is_some() || self.spot_at(at, false, cx).is_some()))
+            .then(|| window.insert_hitbox(self.view, HitboxBehavior::Normal))
+    }
+
+    fn paint(&mut self, scene: Scene, window: &mut Window, cx: &mut Context<Self>) {
+        for (rect, color, round) in scene.fills {
+            window.paint_quad(gpui_kit::fill(rect, color).corner_radii(round));
+        }
+        for (rect, image) in scene.pictures {
+            window.paint_image(rect, rect, Corners::all(px(3.0)), image, 0, false).ok();
+        }
+        for (rect, color) in scene.frames {
+            window.paint_quad(outline(rect.dilate(px(1.0)), color, BorderStyle::Solid).corner_radii(px(3.0)));
+        }
+        for (rect, color) in scene.marks {
+            window.paint_quad(gpui_kit::fill(rect, color).corner_radii(px(2.0)));
+        }
+        if let (Some(origin), Some(flow)) = (scene.text, &self.flow) {
+            for l in &flow.blocks {
+                let at = origin + l.at;
+                if Bounds::new(at, l.block.size()).dilate(px(20.0)).intersects(&self.view) {
+                    l.block.paint(at, window, cx);
+                }
+            }
+        }
+        if let Some(over) = &scene.cursor {
+            window.set_cursor_style(CursorStyle::IBeam, over);
+        }
+        for old in self.dropped.drain(..) {
+            window.drop_image(old).ok();
+        }
+
+        // A drag goes on outside the view, so listen everywhere.
+        let view = cx.entity();
+        window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+            if phase.bubble() {
+                view.update(cx, |this, cx| {
+                    if this.press.is_some() {
+                        this.moved(e.position, cx);
+                    }
+                    cx.notify();
+                });
+            }
+        });
+        let view = cx.entity();
+        window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+            if phase.capture() && e.button == MouseButton::Left {
+                view.update(cx, |this, cx| this.released(cx));
+            }
+        });
+
+        // Keep going past the edge of the window.
+        if let Some(press) = self.press.as_ref().filter(|p| p.dragging) {
+            let (y, v) = (press.now.y, self.view);
+            let edge = px(24.0);
+            let past = (y - v.bottom() + edge).max(px(0.0)) - (v.top() + edge - y).max(px(0.0));
+            if past != px(0.0) {
+                let end = self.scroll.max_offset().y;
+                let now = self.scroll.offset();
+                self.scroll.set_offset(point(now.x, (now.y - past * 0.4).min(px(0.0)).max(-end)));
+                cx.defer_in_view(|this, cx| {
+                    this.extend(false, cx);
+                    cx.notify();
+                });
+                window.request_animation_frame();
+            }
+        }
+    }
+
+    /// The scrolling part: `content` big, painted by `scene`.
+    fn canvas(
+        &self,
+        content: Size<Pixels>,
+        scene: fn(&mut Self, Bounds<Pixels>, &mut Window, &mut Context<Self>) -> Scene,
+        cx: &Context<Self>,
+    ) -> Canvas<Scene> {
+        let (before, during) = (cx.entity(), cx.entity());
+        canvas(
+            move |bounds, window, cx| {
+                before.update(cx, |this, cx| {
+                    let mut made = scene(this, bounds, window, cx);
+                    made.cursor = this.cursor(window, cx);
+                    made
+                })
+            },
+            move |_, scene, window, cx| during.update(cx, |this, cx| this.paint(scene, window, cx)),
+        )
+        .w(content.width)
+        .h(content.height)
+    }
+
+    fn scroller(&self, id: &'static str, cx: &Context<Self>) -> impl ParentElement + Styled + IntoElement + use<> {
+        div()
+            .id((id, self.book_number()))
+            .test_support()
+            .role(Role::Document)
+            .aria_label("Page")
+            .size_full()
+            .overflow_scroll()
+            .track_scroll(&self.scroll)
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::pressed))
+            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
+                if e.modifiers.secondary(cx) && !this.is_flowing(cx) {
+                    let turned = f32::from(e.delta.pixel_delta(px(20.0)).y);
+                    this.zoom_by((turned * 0.004).exp(), cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| this.zoom_by(1.0 + e.delta, cx)))
+    }
+
+    /// A new scroll area for each book, so none inherits another's place.
+    fn book_number(&self) -> u64 {
+        self.book.bytes().fold(7, |h: u64, b| h.wrapping_mul(31).wrapping_add(b.into()))
+    }
+
+    fn zoom_by(&mut self, k: f32, cx: &mut Context<Self>) {
+        if let Some(stack) = &self.stack
+            && !self.is_flowing(cx)
+        {
+            act(&self.model, Action::SetZoom(Zoom::Fixed(stack.scale * k)), cx);
+        }
+    }
+
+    fn pages(&mut self, view: Size<Pixels>, cx: &mut Context<Self>) -> AnyElement {
+        let Some(content) = self.arrange_pages(view, cx) else { return Empty.into_any_element() };
+        self.scroller("pages", cx).child(self.canvas(content, Self::pages_scene, cx)).into_any_element()
+    }
+
+    fn flowing(&mut self, view: Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let s = &self.model.read(cx).state;
+        // A sheet of paper on the background, once those two can differ.
+        let sheet = s.settings.background.is_some() || s.settings.keep_book_colors;
+        let paper = hsla(s.theme().paper);
+        let Some(height) = self.arrange_flow(view, sheet, window, cx) else {
+            return bars::no_text(&self.model, cx).into_any_element();
+        };
+        let width = self.flow.as_ref().map_or(0.0, |f| f.look.width);
+        let text = self.canvas(size(px(width), px(height)), Self::flow_scene, cx);
+        let page = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .bg(paper)
+            .child(text)
+            .child(self.turn_page(cx).w(px(width)))
+            .when(sheet, |s| s.px(px(SHEET)).my(px(GAP)).rounded_md().shadow_md());
+        self.scroller("flow", cx)
+            .overflow_x_hidden()
+            .when(!sheet, |s| s.bg(paper))
+            .child(div().flex().flex_col().items_center().child(page))
+            .into_any_element()
+    }
+
+    /// Previous and next, below the text.
+    fn turn_page(&self, cx: &App) -> Div {
+        let s = &self.model.read(cx).state;
+        let Some(b) = &s.book else { return div() };
+        // On the paper, which may be white in a dark window.
+        let ink = hsla(s.theme().ink);
+        let (first, last) = (b.page == 0, b.page + 1 >= b.info.len());
+        div()
+            .flex()
+            .justify_between()
+            .pt_4()
+            .pb_5()
+            .child(div().when(!first, |s| {
+                s.child(
+                    chip_on(ink, "previous", "Previous", cx)
+                        .icon(icon("arrow-left"))
+                        .on_click(on_click(&self.model, || Action::Cmd(Cmd::PrevPage))),
+                )
+            }))
+            .child(div().when(!last, |s| {
+                s.child(
+                    chip_on(ink, "next", "Next", cx)
+                        .icon(icon("arrow-right"))
+                        .on_click(on_click(&self.model, || Action::Cmd(Cmd::NextPage))),
+                )
+            }))
+    }
+
+    /// Tools beside a finished selection, kept inside the reader.
+    fn tools(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let s = &self.model.read(cx).state;
+        s.book.as_ref()?.selection.filter(|x| x.done)?;
+        let (around, view) = (self.chosen?, self.view);
+        if !around.intersects(&view) {
+            return None;
+        }
+        const TALL: Pixels = px(42.0);
+        let below = around.bottom() + px(54.0) < view.bottom();
+        let top = if below {
+            around.bottom() + px(8.0)
+        } else {
+            (around.top() - px(8.0)).clamp(view.top() + px(54.0), view.bottom() - px(8.0)) - TALL
+        };
+        let room = (view.size.width - px(16.0)).max(px(100.0));
+        let width = self.tools_width.min(room);
+        let left = (around.center().x - width / 2.0).max(view.left() + px(8.0)).min(view.right() - px(8.0) - width);
+        let this = cx.entity();
+        Some(
+            div()
+                .absolute()
+                .top(top - view.top())
+                .left(left - view.left())
+                .max_w(room)
+                .child(bars::selection_tools(&self.model, cx))
+                .child(
+                    canvas(
+                        move |b, window, cx| {
+                            this.update(cx, |this, _| {
+                                if (this.tools_width - b.size.width).abs() > px(1.0) {
+                                    this.tools_width = b.size.width;
+                                    window.request_animation_frame();
+                                }
+                            });
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+fn found(chars: &[char], query: &str) -> Vec<Range<usize>> {
+    if query.trim().chars().count() < 2 { Vec::new() } else { doc::find(chars, query) }
+}
+
+/// GPUI wants blue first.
+fn render_image(p: &Picture) -> Option<Arc<RenderImage>> {
+    let mut bytes = p.rgba.clone();
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    let buffer = image::RgbaImage::from_raw(p.width, p.height, bytes)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+}
+
+trait DeferInView<T> {
+    fn defer_in_view(&mut self, f: impl FnOnce(&mut T, &mut Context<T>) + 'static);
+}
+
+impl<T: 'static> DeferInView<T> for Context<'_, T> {
+    fn defer_in_view(&mut self, f: impl FnOnce(&mut T, &mut Context<T>) + 'static) {
+        let this = self.entity();
+        self.defer(move |cx| this.update(cx, f));
+    }
+}
+
+impl Render for Reader {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let s = &self.model.read(cx).state;
+        let backdrop = hsla(s.backdrop().bg);
+        let flowing = self.is_flowing(cx);
+        let text_face = flowing && s.book.as_ref().is_some_and(|b| b.info.kind == Kind::Paged);
+        let how = motion(s.settings.loading);
+        let (body, over, bar) = (cx.entity(), cx.entity(), self.scroll.clone());
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(backdrop)
+            .when(text_face, |el| el.child(bars::text_bar(&self.model, cx)))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    // Built once its size is known, as the zoom depends on it.
+                    .child(container_query(move |view, window, cx| {
+                        body.update(cx, |this, cx| {
+                            if flowing { this.flowing(view, window, cx) } else { this.pages(view, cx) }
+                        })
+                    }))
+                    // Built after the page, as it goes beside the selection.
+                    .child(
+                        div().absolute().inset_0().child(container_query(move |_, _, cx| {
+                            over.update(cx, |this, cx| {
+                                let late = !flowing && this.overdue();
+                                div()
+                                    .size_full()
+                                    .relative()
+                                    .when(late, |s| {
+                                        s.flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(Loader::new("drawing-page", "Drawing the page").motion(how).bare())
+                                    })
+                                    .children(this.tools(cx))
+                            })
+                        })),
+                    )
+                    .scrollbar(&bar, gpui_kit::component::scroll::ScrollbarAxis::Both),
+            )
+    }
+}
+
+/// Used by the tests: where a character is on screen.
+impl Reader {
+    pub fn place_of(&self, page: usize, char_box: [f32; 4]) -> Option<Bounds<Pixels>> {
+        let stack = self.stack.as_ref()?;
+        let [x, y, ..] = stack.place(page);
+        let [l, t, r, b] = char_box.map(|v| v * stack.scale);
+        let at = |a: f32, b: f32| self.origin + point(px(x + a), px(y + b));
+        Some(Bounds::from_corners(at(l, t), at(r, b)))
+    }
+
+    pub fn picture_count(&self) -> usize {
+        self.pictures.len()
+    }
+
+    /// The paper behind the words, as drawn.
+    pub fn paper(&self, cx: &App) -> Rgb {
+        self.model.read(cx).state.theme().paper
+    }
+}

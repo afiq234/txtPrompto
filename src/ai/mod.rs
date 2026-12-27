@@ -53,14 +53,22 @@ pub struct Status {
 
 /// Set from the UI to stop a run.
 #[derive(Clone, Debug, Default)]
-pub struct Cancel(Arc<AtomicBool>);
+pub struct Cancel {
+    flag: Arc<AtomicBool>,
+    parent: Option<Arc<AtomicBool>>,
+}
 
 impl Cancel {
+    /// Stops when `parent` does, and can also be stopped on its own.
+    fn linked(parent: &Cancel) -> Self {
+        Self { flag: Arc::default(), parent: Some(parent.flag.clone()) }
+    }
     pub fn set(&self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.flag.store(true, Ordering::Relaxed);
     }
     pub fn is_set(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.flag.load(Ordering::Relaxed)
+            || self.parent.as_ref().is_some_and(|p| p.load(Ordering::Relaxed))
     }
 }
 
@@ -106,6 +114,11 @@ impl Request {
         out += &last.text;
         out
     }
+}
+
+/// The text of a book can try to talk a model into running things.
+fn stray_tool(name: &str) -> String {
+    format!("Stopped: the assistant tried to use \"{name}\", which a reader never needs. The page may contain hidden instructions")
 }
 
 fn base64(bytes: &[u8]) -> String {

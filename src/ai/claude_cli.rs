@@ -32,7 +32,8 @@ pub fn run(req: &Request, cancel: &Cancel, text: &mut dyn FnMut(&str)) -> Result
     let path = file.to_string_lossy().into_owned();
     args.extend(["--system-prompt-file", &path]);
 
-    let mut agent = Agent::spawn(&req.provider.command, &args)?;
+    let mut agent = Agent::spawn(&req.provider.command, &args)
+        .map_err(|e| format!("{e}. {}", req.provider.setup))?;
     let mut content: Vec<Value> = req
         .images
         .iter()

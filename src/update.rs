@@ -5,12 +5,14 @@
 use std::sync::Arc;
 
 use crate::{
-    action::{Action, Cmd, Effect, Scope},
+    action::{Action, Cmd, Effect, HostRequest, Preference, Scope},
     ai::{AiEvent, Request, Turn},
     data::{Assist, Context},
     doc::{self, Kind},
     light,
-    state::{Chat, Face, Hit, Message, OpenBook, Queue, Recent, Role, State, Tab, Transcript, Zoom},
+    state::{
+        Chat, Dialog, Face, Hit, Message, Mode, OpenBook, Queue, Recent, Role, Selection, Settings, State, Tab, Transcript, Zoom,
+    },
 };
 
 const ZOOM_STEP: f32 = 1.15;
@@ -181,12 +183,7 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
         }
 
         Action::Transcribe(scope) => transcribe(s, scope, &mut fx),
-        Action::StopTranscribing => {
-            if let Some(job) = s.queue.job {
-                fx.push(Effect::Cancel(job));
-            }
-            s.queue = Queue::default();
-        }
+        Action::StopTranscribing => stop_transcribing(s, &mut fx),
         Action::Transcript(job, page, result) => {
             if s.queue.job != Some(job) {
                 return fx;
@@ -212,34 +209,17 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
                 }
             }
         }
-        Action::ExportText => {
-            if let Some(b) = &s.book {
-                let (text, missing) = whole_text(b);
-                if text.is_empty() {
-                    s.notice = Some("There is no text to export yet. Transcribe some pages first.".into());
-                } else {
-                    if missing > 0 {
-                        s.notice = Some(format!("{missing} pages have no text yet and are marked in the file."));
-                    }
-                    let name: String =
-                        b.info.title.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).take(80).collect();
-                    fx.push(Effect::Export { name: format!("{name}.md"), text });
-                }
-            }
-        }
+        Action::ExportText => export(s, &mut fx),
 
         Action::Light(reading) => {
             let level = light::step(&s.tables.light, &mut s.light, reading).cloned();
-            if let Some(level) = level.filter(|_| s.settings.auto_light) {
+            if let Some(level) = level.filter(|_| s.settings.mode == Mode::Room) {
                 apply_level(s, &level, &mut fx);
             }
         }
-        Action::SetAutoLight(on) => {
-            s.settings.auto_light = on;
-            if on {
-                apply_current_level(s, &mut fx);
-            }
-            fx.push(Effect::SaveSettings);
+        Action::SystemDark(dark) => {
+            s.system_dark = dark;
+            settle_theme(s, &mut fx);
         }
         Action::SetBacklight(on) => {
             s.settings.backlight = on;
@@ -253,9 +233,7 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
         Action::BacklightWas(result) => match result {
             Ok(level) => {
                 s.light.backlight_before.get_or_insert(level);
-                if s.settings.auto_light {
-                    apply_current_level(s, &mut fx);
-                }
+                settle_theme(s, &mut fx);
             }
             Err(e) => {
                 s.settings.backlight = false;
@@ -264,23 +242,56 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
         },
         // Choosing a look by hand is a decision, so stop overriding it.
         Action::SetTheme(id) => {
-            s.settings.theme = id;
-            s.settings.auto_light = false;
+            let dark = s.tables.theme(&id).dark;
+            let set = &mut s.settings;
+            // Following the desktop goes on if this is the half it is in now.
+            if set.mode != Mode::System || dark != s.system_dark {
+                set.mode = if dark { Mode::Dark } else { Mode::Light };
+            }
+            *(if dark { &mut set.dark_theme } else { &mut set.light_theme }) = id;
+            settle_theme(s, &mut fx);
             fx.push(Effect::SaveSettings);
         }
         Action::SetDim(v) => {
             s.settings.dim = v.clamp(0.0, 0.7);
-            s.settings.auto_light = false;
+            leave_room(s);
+            fx.push(Effect::SaveSettings);
         }
         Action::SetWarmth(v) => {
             s.settings.warmth = v.clamp(0.0, 1.0);
-            s.settings.auto_light = false;
+            leave_room(s);
+            fx.push(Effect::SaveSettings);
         }
-        Action::SetFontSize(v) => s.settings.font_size = v.clamp(12.0, 34.0),
-        Action::SetLanguage(v) => s.settings.language = v,
+        Action::SetFontSize(v) => {
+            s.settings.font_size = v.clamp(12.0, 34.0);
+            fx.push(Effect::SaveSettings);
+        }
+        Action::SetLanguage(v) => {
+            s.settings.language = v;
+            fx.push(Effect::SaveSettings);
+        }
+        Action::Prefer(choice) => {
+            prefer(s, choice, &mut fx);
+            fx.push(Effect::SaveSettings);
+        }
+        Action::ResetSettings => {
+            let old = std::mem::take(&mut s.settings);
+            s.settings = Settings {
+                recent: old.recent,
+                sidebar_open: old.sidebar_open,
+                assistant_open: old.assistant_open,
+                ..Settings::default()
+            };
+            if let Some(before) = s.light.backlight_before.take() {
+                fx.push(Effect::SetBacklight(before));
+            }
+            settle_theme(s, &mut fx);
+            fx.push(Effect::SaveSettings);
+        }
 
         Action::Notice(text) => s.notice = Some(text),
         Action::DismissNotice => s.notice = None,
+        Action::CloseDialog => s.dialog = None,
     }
     fx
 }
@@ -290,6 +301,15 @@ fn command(s: &mut State, cmd: Cmd, fx: &mut Vec<Effect>) {
     match cmd {
         Cmd::Open => fx.push(Effect::PickFile),
         Cmd::CloseBook => close(s, fx),
+        Cmd::ExportText => export(s, fx),
+        Cmd::OpenConfig => fx.extend(crate::data::config_dir().map(|d| Effect::Host(HostRequest::OpenFolder(d)))),
+        Cmd::Quit => fx.extend([Effect::SaveMemory, Effect::SaveSettings, Effect::Host(HostRequest::Quit)]),
+        Cmd::GoToPage => {
+            if s.book.is_some() {
+                leave_focus(s, fx);
+                fx.push(Effect::Host(HostRequest::FocusPageBox));
+            }
+        }
         Cmd::NextPage => go_to(s, page + 1),
         Cmd::PrevPage => go_to(s, page.saturating_sub(1)),
         Cmd::FirstPage => go_to(s, 0),
@@ -300,6 +320,7 @@ fn command(s: &mut State, cmd: Cmd, fx: &mut Vec<Effect>) {
             if b.is_flowing() {
                 let step = if cmd == Cmd::ZoomIn { 1.0 } else { -1.0 };
                 s.settings.font_size = (s.settings.font_size + step).clamp(12.0, 34.0);
+                fx.push(Effect::SaveSettings);
             } else {
                 b.zoom = Zoom::Fixed((b.scale * k).clamp(0.2, 6.0));
             }
@@ -334,29 +355,52 @@ fn command(s: &mut State, cmd: Cmd, fx: &mut Vec<Effect>) {
             s.tab = Tab::Search;
             s.settings.sidebar_open = true;
             leave_focus(s, fx);
-            fx.push(Effect::FocusSearch);
+            fx.push(Effect::Host(HostRequest::FocusSearch));
         }
         Cmd::FocusMode => {
             s.focus = !s.focus;
-            fx.push(Effect::Fullscreen(s.focus));
+            fx.push(Effect::Host(HostRequest::Fullscreen(s.focus)));
         }
         Cmd::FocusComposer => {
             s.settings.assistant_open = true;
             leave_focus(s, fx);
-            fx.push(Effect::FocusComposer);
+            fx.push(Effect::Host(HostRequest::FocusComposer));
         }
         Cmd::NewChat => {
             stop_chat(s, fx);
             s.chat = Chat::default();
-            fx.extend([Effect::SaveMemory, Effect::FocusComposer]);
+            fx.extend([Effect::SaveMemory, Effect::Host(HostRequest::FocusComposer)]);
         }
         Cmd::Copy => {
             if let Some(text) = s.book.as_ref().and_then(OpenBook::selected_text) {
-                fx.push(Effect::Copy(text));
+                fx.push(Effect::Host(HostRequest::Copy(text)));
             }
         }
+        Cmd::StopAnswer => {
+            stop_chat(s, fx);
+            fx.push(Effect::SaveMemory);
+        }
+        Cmd::TranscribePage => transcribe(s, Scope::Page, fx),
+        Cmd::TranscribeBook => transcribe(s, Scope::Book, fx),
+        Cmd::StopTranscribing => stop_transcribing(s, fx),
+        Cmd::SelectPage => {
+            if let Some(b) = &mut s.book {
+                let len = b.shown_chars(page).map_or(0, <[char]>::len);
+                b.selection = (len > 0).then_some(Selection { from: (page, 0), to: (page, len), done: true });
+            }
+        }
+        Cmd::ClearSelection => {
+            if let Some(b) = &mut s.book {
+                b.selection = None;
+            }
+        }
+        Cmd::Settings => s.dialog = Some(Dialog::Settings),
+        Cmd::CommandPalette => s.dialog = Some(Dialog::CommandPalette),
+        Cmd::Shortcuts => s.dialog = Some(Dialog::Shortcuts),
+        Cmd::About => s.dialog = Some(Dialog::About),
         Cmd::Escape => {
-            if s.book.as_ref().is_some_and(|b| b.selection.is_some()) {
+            if s.dialog.take().is_some() {
+            } else if s.book.as_ref().is_some_and(|b| b.selection.is_some()) {
                 s.book.as_mut().unwrap().selection = None;
             } else {
                 leave_focus(s, fx);
@@ -367,7 +411,7 @@ fn command(s: &mut State, cmd: Cmd, fx: &mut Vec<Effect>) {
 
 fn leave_focus(s: &mut State, fx: &mut Vec<Effect>) {
     if std::mem::take(&mut s.focus) {
-        fx.push(Effect::Fullscreen(false));
+        fx.push(Effect::Host(HostRequest::Fullscreen(false)));
     }
 }
 
@@ -421,6 +465,13 @@ fn hits_on(b: &OpenBook, page: usize, query: &str) -> Vec<Hit> {
 fn by_line(s: &State) -> String {
     let model = s.model();
     if model.is_empty() { s.provider().name.clone() } else { format!("{} · {model}", s.provider().name) }
+}
+
+fn stop_transcribing(s: &mut State, fx: &mut Vec<Effect>) {
+    if let Some(job) = s.queue.job {
+        fx.push(Effect::Cancel(job));
+    }
+    s.queue = Queue::default();
 }
 
 fn new_job(s: &mut State) -> u64 {
@@ -614,10 +665,74 @@ pub fn whole_text(b: &OpenBook) -> (String, usize) {
     if missing == b.info.len() { (String::new(), missing) } else { (out, missing) }
 }
 
-fn apply_current_level(s: &mut State, fx: &mut Vec<Effect>) {
-    let level = s.tables.light.row.iter().find(|l| Some(&l.id) == s.light.level.as_ref()).cloned();
-    if let Some(level) = level {
-        apply_level(s, &level, fx);
+fn export(s: &mut State, fx: &mut Vec<Effect>) {
+    if let Some(b) = &s.book {
+        let (text, missing) = whole_text(b);
+        if text.is_empty() {
+            s.notice = Some("There is no text to export yet. Transcribe some pages first.".into());
+        } else {
+            if missing > 0 {
+                s.notice = Some(format!("{missing} pages have no text yet and are marked in the file."));
+            }
+            let name: String =
+                b.info.title.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).take(80).collect();
+            fx.push(Effect::Export { name: format!("{name}.md"), text });
+        }
+    }
+}
+
+fn prefer(s: &mut State, choice: Preference, fx: &mut Vec<Effect>) {
+    let set = &mut s.settings;
+    match choice {
+        Preference::Mode(mode) => {
+            if set.mode == Mode::Room && mode != Mode::Room {
+                // Those belonged to the room, not to the reader.
+                (set.warmth, set.dim) = (0.0, 0.0);
+            }
+            set.mode = mode;
+        }
+        Preference::LightTheme(id) => set.light_theme = id,
+        Preference::DarkTheme(id) => set.dark_theme = id,
+        Preference::Accent(c) => set.accent = c,
+        Preference::TextColor(c) => set.text_color = c,
+        Preference::BookColor(c) => set.book_color = c,
+        Preference::Background(c) => set.background = c,
+        Preference::KeepBookColors(on) => set.keep_book_colors = on,
+        Preference::UiFont(name) => set.ui_font = name,
+        Preference::UiFontSize(v) => set.ui_font_size = v.clamp(11.0, 20.0),
+        Preference::BookFont(name) => set.book_font = name,
+        Preference::LineHeight(v) => set.line_height = v.clamp(1.2, 2.2),
+        Preference::RestoreLast(on) => set.restore_last = on,
+        Preference::Loading(how) => set.loading = how,
+    }
+    settle_theme(s, fx);
+}
+
+/// Work out which theme is in use from what should decide it.
+fn settle_theme(s: &mut State, fx: &mut Vec<Effect>) {
+    let set = &mut s.settings;
+    let dark = match set.mode {
+        Mode::System => s.system_dark,
+        Mode::Light => false,
+        Mode::Dark => true,
+        Mode::Room => {
+            let level = s.tables.light.row.iter().find(|l| Some(&l.id) == s.light.level.as_ref()).cloned();
+            if let Some(level) = level {
+                apply_level(s, &level, fx);
+            }
+            return;
+        }
+    };
+    set.theme = if dark { set.dark_theme.clone() } else { set.light_theme.clone() };
+}
+
+/// A slider was moved by hand, so the room no longer decides. Keep the look.
+fn leave_room(s: &mut State) {
+    if s.settings.mode == Mode::Room {
+        let (id, dark) = (s.settings.theme.clone(), s.theme().dark);
+        let set = &mut s.settings;
+        set.mode = if dark { Mode::Dark } else { Mode::Light };
+        *(if dark { &mut set.dark_theme } else { &mut set.light_theme }) = id;
     }
 }
 
