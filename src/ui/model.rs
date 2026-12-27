@@ -62,6 +62,11 @@ impl AppModel {
         cx.notify();
     }
 
+    /// Whether anything may be written to the person's own files.
+    pub fn persists(&self) -> bool {
+        self.persist
+    }
+
     /// Take in whatever other threads have sent.
     pub fn pump(&mut self, cx: &mut Context<Self>) {
         while let Ok(action) = self.runtime.rx.try_recv() {

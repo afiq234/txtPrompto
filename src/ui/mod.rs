@@ -8,6 +8,7 @@ pub mod keys;
 pub mod look;
 pub mod model;
 pub mod reader;
+pub mod roadmap;
 pub mod settings;
 pub mod shell;
 pub mod sidebar;

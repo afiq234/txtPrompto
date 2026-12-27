@@ -383,6 +383,11 @@ fn command(s: &mut State, cmd: Cmd, fx: &mut Vec<Effect>) {
         Cmd::TranscribePage => transcribe(s, Scope::Page, fx),
         Cmd::TranscribeBook => transcribe(s, Scope::Book, fx),
         Cmd::StopTranscribing => stop_transcribing(s, fx),
+        Cmd::Roadmap => {
+            if s.book.is_some() {
+                fx.push(Effect::Host(HostRequest::Roadmap));
+            }
+        }
         Cmd::SelectPage => {
             if let Some(b) = &mut s.book {
                 let len = b.shown_chars(page).map_or(0, <[char]>::len);

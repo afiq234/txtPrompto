@@ -555,3 +555,124 @@ fn small_window() {
     ui.act(Action::Cmd(Cmd::Settings));
     ui.shot("small-settings");
 }
+
+/// A model on this computer that answers every question with one map.
+fn fake_model(answer: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", server.local_addr().unwrap());
+    let (tx, asked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in server.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+                if line.trim().is_empty() {
+                    break;
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let _ = tx.send(String::from_utf8(body).unwrap());
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            stream.write_all(head.as_bytes()).unwrap();
+            for line in answer.split_inclusive('\n') {
+                let piece = serde_json::json!({"choices": [{"delta": {"content": line}}]});
+                // The reader may have stopped listening.
+                if write!(stream, "data: {piece}\n\n").and_then(|()| stream.flush()).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            let _ = stream.write_all(b"data: [DONE]\n\n");
+        }
+    });
+    (url, asked)
+}
+
+#[test]
+fn a_roadmap_from_the_button_to_the_page() {
+    let (url, asked) = fake_model(include_str!("../crates/roadmap/tests/tides.mmd"));
+    for theme in ["dusk", "daylight"] {
+        let mut ui = start(theme, |s, t| {
+            s.provider = "ollama".into();
+            s.models.insert("ollama".into(), "test".into());
+            t.providers.iter_mut().find(|p| p.id == "ollama").unwrap().base_url = url.clone();
+        });
+        assert!(!ui.shows("Roadmap (Ctrl+M)"), "it needs a book");
+        ui.open("tides.pdf");
+        assert!(!ui.shows("Roadmap tab"));
+        ui.click("Roadmap (Ctrl+M)");
+        assert!(ui.shows("Roadmap tab") && ui.shows("Generate"));
+        ui.shot(&format!("roadmap-empty-{theme}"));
+
+        ui.click("Generate");
+        ui.until("the first topics", |ui| ui.shows("Two bulges"));
+        ui.shot(&format!("roadmap-drawing-{theme}"));
+        ui.until("the whole map", |ui| ui.shows("Copy as Mermaid"));
+        assert!(ui.shows("Whole book · From 3 of 3 pages · Ollama"));
+        assert!(asked.recv().unwrap().contains("Draw a roadmap of the whole book"));
+        ui.shot(&format!("roadmap-{theme}"));
+        ui.click("See all of it");
+        ui.shot(&format!("roadmap-whole-{theme}"));
+
+        // Moving the map is not choosing a topic; a click on one is.
+        let at = |ui: &mut Ui| ui.with(|w, _| w.find_all_by_label("Neap tides")[0].bounds().center());
+        let before = at(&mut ui);
+        ui.drag(before, before + point(px(-60.0), px(20.0)));
+        assert_eq!(at(&mut ui), before + point(px(-60.0), px(20.0)));
+        assert!(ui.shows("Generate"), "the map is still in front");
+        ui.click("Neap tides");
+        assert_eq!(ui.read(|s| s.book.as_ref().unwrap().page), 1);
+        assert!(!ui.shows("Generate") && ui.shows("Roadmap tab"), "the book is in front");
+
+        // In the reader's own words.
+        ui.press("ctrl-m");
+        ui.click("Ask");
+        ui.type_in("only the neap tides");
+        ui.shot(&format!("roadmap-ask-{theme}"));
+        ui.press("enter");
+        ui.until("the second map", |ui| ui.shows("Earlier roadmaps"));
+        assert!(asked.recv().unwrap().contains("only the neap tides"));
+
+        // Going to a page shows it, and closing leaves only the book.
+        ui.act(Action::Cmd(Cmd::LastPage));
+        assert!(!ui.shows("Generate"));
+        ui.click("Close the roadmap");
+        assert!(!ui.shows("Roadmap tab"));
+    }
+}
+
+#[test]
+fn a_roadmap_can_be_stopped_or_fail() {
+    let (url, _asked) = fake_model("I would rather not.");
+    let mut ui = start("dusk", |s, t| {
+        s.provider = "ollama".into();
+        s.models.insert("ollama".into(), "test".into());
+        t.providers.iter_mut().find(|p| p.id == "ollama").unwrap().base_url = url;
+    });
+    ui.open("tides.epub");
+    ui.press("ctrl-m");
+    ui.click("Chapter");
+    ui.shot("roadmap-chapter");
+    ui.click("Generate");
+    ui.until("what went wrong", |ui| {
+        ui.shows("The model did not answer with a flowchart. It said: I would rather not.")
+    });
+    ui.shot("roadmap-trouble");
+    ui.click("Generate");
+    if ui.shows("Stop") {
+        ui.click("Stop");
+    }
+    ui.until("rest", |ui| ui.shows("Generate"));
+
+    // Another book has nothing to do with this map.
+    ui.open("tides.pdf");
+    assert!(!ui.shows("Roadmap tab"));
+}

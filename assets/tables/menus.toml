@@ -42,7 +42,7 @@ items = ["prev-page", "next-page", "-", "first-page", "last-page", "-", "go-to-p
 id = "assistant"
 label = "Assistant"
 items = [
-    "focus-composer", "-",
+    "focus-composer", "roadmap", "-",
     "@page-assists", "-",
     "transcribe-page", "transcribe-book", "stop-transcribing", "-",
     "@providers", "-",

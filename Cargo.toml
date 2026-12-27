@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/kit"]
+members = ["crates/kit", "crates/roadmap"]
 
 [package]
 name = "txtpromto"
@@ -16,6 +16,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 jiff = "1.1.1"
 pdfium-render = "0.9.8"
 promto-kit = { path = "crates/kit" }
+promto-roadmap = { path = "crates/roadmap" }
 pulldown-cmark = { version = "0.13", default-features = false }
 rfd = "0.18"
 roxmltree = "0.21.3"
