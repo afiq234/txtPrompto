@@ -70,6 +70,15 @@ impl Runtime {
             FromEngine::Text(key, page, text) => {
                 out.send(Action::PageText(key, page, text));
             }
+            FromEngine::Edited(key, rev, result) => {
+                out.send(Action::Edited(key, rev, result));
+            }
+            FromEngine::Look(key, look) => {
+                out.send(Action::Look(key, look));
+            }
+            FromEngine::Saved(key, result) => {
+                out.send(Action::Saved(key, result));
+            }
             FromEngine::Shot(key, shot, img) => {
                 let _ = shot_tx.send((key, shot, img));
                 (out.wake)();
@@ -80,6 +89,13 @@ impl Runtime {
             std::thread::spawn(move || light::watch(clock, |r| out.send(Action::Light(r))));
         }
         Self { bus, rx, shots, engine, running: HashMap::new() }
+    }
+
+    /// Wait for the edited copy to be on disk, as the app is about to end.
+    pub fn finish(&self) {
+        let (tx, rx) = channel();
+        self.engine.send(ToEngine::Flush(tx));
+        let _ = rx.recv_timeout(std::time::Duration::from_secs(30));
     }
 
     /// Carries out one effect, or hands back what only the window can do.
@@ -103,6 +119,27 @@ impl Runtime {
                 state.book = None;
                 state.chat = Default::default();
                 self.engine.send(ToEngine::Close);
+            }
+            Effect::Edit { rev, edits } => self.engine.send(ToEngine::Edit { rev, edits }),
+            Effect::Look(page, index) => self.engine.send(ToEngine::Look(page, index)),
+            Effect::SaveCopy(path) => self.engine.send(ToEngine::SaveAs(path)),
+            Effect::PickCopy(near) => {
+                let bus = self.bus.clone();
+                std::thread::spawn(move || {
+                    let mut dialog = rfd::FileDialog::new().set_title("Save the edited copy").add_filter("PDF", &["pdf"]);
+                    if let Some(name) = near.file_name() {
+                        dialog = dialog.set_file_name(name.to_string_lossy());
+                    }
+                    if let Some(folder) = near.parent() {
+                        dialog = dialog.set_directory(folder);
+                    }
+                    if let Some(mut path) = dialog.save_file() {
+                        if path.extension().is_none() {
+                            path.set_extension("pdf");
+                        }
+                        bus.send(Action::SaveCopyTo(path));
+                    }
+                });
             }
             Effect::Ask { job, request, page_image } => {
                 let bus = self.bus.clone();

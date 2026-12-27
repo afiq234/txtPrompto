@@ -8,6 +8,7 @@ use gpui_kit::{
 };
 use promto_kit::{ActivePalette, EmptyState, Loader, card, chip, icon, primary};
 
+use super::editing;
 use crate::{
     action::{Action, Cmd, Scope},
     data::Place,
@@ -111,14 +112,16 @@ pub fn selection_tools(model: &Entity<AppModel>, cx: &App) -> impl IntoElement {
         tool(format!("tool-{id}"), icon_name(&a.icon), a.label.clone())
             .on_click(on_click(model, move || Action::Assist(id.clone())))
     });
+    let copy = tool("tool-copy".into(), "copy", "Copy".into()).on_click(on_click(model, || Action::Cmd(Cmd::Copy)));
+    let pdf = s.book.as_ref().is_some_and(|b| b.info.pdf && !b.is_flowing());
     card(cx)
         .id("selection-tools")
         .occlude()
         .shadow_lg()
         .p_1()
         .flex()
-        .flex_wrap()
+        .flex_col()
         .gap(px(2.0))
-        .children(assists)
-        .child(tool("tool-copy".into(), "copy", "Copy".into()).on_click(on_click(model, || Action::Cmd(Cmd::Copy))))
+        .when(pdf, |el| el.child(editing::selection_row(model, cx)))
+        .child(div().flex().flex_wrap().gap(px(2.0)).children(assists).child(copy))
 }

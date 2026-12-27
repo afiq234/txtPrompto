@@ -14,12 +14,26 @@ impl Cmd {
         Self::Open,
         Self::CloseBook,
         Self::ExportText,
+        Self::SaveCopyAs,
         Self::Settings,
         Self::OpenConfig,
         Self::Find,
         Self::Copy,
         Self::SelectPage,
         Self::ClearSelection,
+        Self::ToggleEdit,
+        Self::EditText,
+        Self::DeleteText,
+        Self::AddText,
+        Self::Highlight,
+        Self::Underline,
+        Self::Strikeout,
+        Self::Comment,
+        Self::ClearMarks,
+        Self::RotateLeft,
+        Self::RotateRight,
+        Self::Undo,
+        Self::Redo,
         Self::ToggleSidebar,
         Self::ToggleAssistant,
         Self::WidenAssistant,
@@ -85,12 +99,28 @@ impl Cmd {
             Self::Shortcuts => "Keyboard Shortcuts",
             Self::About => "About txtPromto",
             Self::Escape => "Dismiss",
+            Self::ToggleEdit => "Edit PDF",
+            Self::EditText => "Edit Text…",
+            Self::DeleteText => "Delete Text",
+            Self::AddText => "Add Text",
+            Self::Highlight => "Highlight",
+            Self::Underline => "Underline",
+            Self::Strikeout => "Strike Out",
+            Self::Comment => "Comment…",
+            Self::ClearMarks => "Remove Marks",
+            Self::RotateLeft => "Turn Page Left",
+            Self::RotateRight => "Turn Page Right",
+            Self::Undo => "Undo Change",
+            Self::Redo => "Redo Change",
+            Self::SaveCopyAs => "Save Edited Copy As…",
         }
     }
 
     pub fn enabled(self, s: &State) -> bool {
         let book = s.book.as_ref();
         let paged = book.filter(|b| b.info.kind == Kind::Paged);
+        // Editing works on the original pages of a PDF.
+        let pdf = book.filter(|b| b.info.pdf && !b.is_flowing());
         match self {
             Self::CloseBook
             | Self::ExportText
@@ -111,6 +141,14 @@ impl Cmd {
             }
             Self::StopTranscribing => s.queue.job.is_some(),
             Self::Copy | Self::ClearSelection => book.is_some_and(|b| b.selection.is_some()),
+            Self::ToggleEdit | Self::AddText | Self::RotateLeft | Self::RotateRight => pdf.is_some(),
+            Self::Highlight | Self::Underline | Self::Strikeout | Self::Comment | Self::ClearMarks => {
+                pdf.is_some_and(|b| b.selection.is_some())
+            }
+            Self::EditText | Self::DeleteText => pdf.is_some_and(|b| b.selected_range().is_some()),
+            Self::Undo => pdf.is_some_and(|b| !b.edit.edits.is_empty()),
+            Self::Redo => pdf.is_some_and(|b| !b.edit.undone.is_empty()),
+            Self::SaveCopyAs => pdf.is_some_and(|b| !b.edit.edits.is_empty() || b.edit.copy.is_some()),
             Self::NewChat => !s.chat.messages.is_empty(),
             Self::StopAnswer => s.chat.job.is_some(),
             _ => true,
@@ -126,6 +164,8 @@ impl Cmd {
             Self::WidenAssistant => s.settings.assistant_open && s.assistant_wide,
             Self::ToggleText => book.is_some_and(|b| b.face == Face::Text),
             Self::FocusMode => s.focus,
+            Self::ToggleEdit => book.is_some_and(|b| b.edit.bar && !b.is_flowing()),
+            Self::AddText => book.is_some_and(|b| b.edit.placing),
             Self::FitWidth => book.is_some_and(|b| !b.is_flowing() && b.zoom == Zoom::Width),
             Self::FitPage => book.is_some_and(|b| !b.is_flowing() && b.zoom == Zoom::Page),
             _ => false,

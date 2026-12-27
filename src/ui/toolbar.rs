@@ -136,6 +136,7 @@ impl Render for Toolbar {
                 }))
                 .child(gap())
             })
+            .when(b.info.pdf && !b.is_flowing(), |bar| bar.child(button(Cmd::ToggleEdit, "square-pen")).child(gap()))
             .child(button(Cmd::PrevPage, "chevron-left"))
             .child(
                 div()

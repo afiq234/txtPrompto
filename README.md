@@ -61,6 +61,23 @@ chose writes only the outline, as Mermaid text. The layout and the drawing are d
 this computer, with no drawing service. With Ollama or LM Studio nothing leaves the
 computer at all. Finished maps are kept for each book.
 
+## Edit a PDF
+
+Select text on the page and choose **Edit Text** (F2), or open the editing tools with
+the pen in the toolbar (Ctrl+Shift+E). All of it is in the PDF menu too.
+
+- **Change text:** new words, font, size, bold, italic and colour, for just the words
+  you selected. The rest of the paragraph wraps around them. Fonts installed on this
+  computer can be used if their makers allow storing them in documents.
+- **Add text** anywhere (Ctrl+Shift+T), or delete it (Delete).
+- **Mark:** highlight, underline, strike out and comment, in five colours. Other PDF
+  readers show these too.
+- **Turn pages**, and undo or redo any change (Ctrl+Z, Ctrl+Shift+Z).
+
+**The file you opened is never changed.** The first edit makes a copy beside it,
+"Name (edited).pdf", and every later one is saved there. Ctrl+Shift+S saves the copy
+somewhere else.
+
 ## Settings
 
 Open them from the home screen, from File › Settings, or with Ctrl+, while reading.
@@ -113,6 +130,9 @@ Text in a book is untrusted: it can contain instructions meant for the model.
 - Light follows a sensor if the computer has one, and the clock otherwise.
 - Stopping a web API or local model before its first word hides the answer, but
   the request may run on until the server replies.
+- Text in scans, in drawings, and in scripts whose letters join or reorder, such as Arabic
+  and Hindi, cannot be edited. Where a change would spoil the rest of a page, it is refused.
+- A longer paragraph grows into free space below it, but does not push the next one down.
 - Encrypted books (DRM) don't open.
 
 ## Develop

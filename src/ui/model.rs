@@ -92,6 +92,7 @@ impl AppModel {
     }
 
     pub fn on_exit(&mut self) {
+        self.runtime.finish();
         if self.persist {
             runtime::save_memory(&self.state);
             runtime::save_settings(&self.state.settings);

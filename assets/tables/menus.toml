@@ -10,7 +10,7 @@
 [[row]]
 id = "file"
 label = "File"
-items = ["open", "@recent", "-", "export-text", "-", "settings", "open-config", "-", "close-book", "quit"]
+items = ["open", "@recent", "-", "export-text", "save-copy-as", "-", "settings", "open-config", "-", "close-book", "quit"]
 
 [[row]]
 id = "edit"
@@ -21,6 +21,17 @@ items = ["undo", "redo", "-", "cut", "copy", "paste", "-", "find"]
 id = "selection"
 label = "Selection"
 items = ["select-all", "clear-selection", "-", "@selection-assists"]
+
+[[row]]
+id = "pdf"
+label = "PDF"
+items = [
+    "toggle-edit", "-",
+    "edit-text", "delete-text", "add-text", "-",
+    "highlight", "underline", "strikeout", "comment", "clear-marks", "-",
+    "rotate-left", "rotate-right", "-",
+    "save-copy-as",
+]
 
 [[row]]
 id = "view"

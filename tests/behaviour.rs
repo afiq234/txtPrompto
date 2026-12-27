@@ -8,7 +8,12 @@ use txtpromto::{
     color::Rgb,
     command,
     data::{Tables, Transport},
-    doc::{Book, Kind, PageText, flow},
+    doc::{
+        Book, Kind, PageText,
+        edit::{Edit as PdfEdit, Family, Look, Restyle},
+        engine::Edited,
+        flow,
+    },
     menu::{Edit, Entry, Run, menus},
     light::{Reading, Source, clock_lux},
     state::{BookMemory, Dialog, Face, Mode, Selection, Settings, State},
@@ -19,7 +24,7 @@ use txtpromto::{
 fn page(text: &str) -> PageText {
     let chars: Vec<char> = text.chars().collect();
     let boxes = (0..chars.len()).map(|i| [i as f32 * 5.0, 10.0, i as f32 * 5.0 + 5.0, 20.0]).collect();
-    PageText { chars, boxes }
+    PageText { chars, boxes, notes: vec![] }
 }
 
 fn state() -> State {
@@ -33,6 +38,7 @@ fn with_book(pages: &[&str]) -> State {
         key: "k".into(),
         title: "Tides".into(),
         kind: Kind::Paged,
+        pdf: true,
         sizes: vec![[400.0, 600.0]; pages.len()],
         flow: vec![],
         outline: vec![],
@@ -374,6 +380,7 @@ fn empty_flow_pages_are_harmless() {
         key: "e".into(),
         title: "e".into(),
         kind: Kind::Flow,
+        pdf: false,
         sizes: vec![],
         flow: vec![Arc::new(flow::from_markdown(""))],
         outline: vec![],
@@ -472,7 +479,7 @@ fn menus_say_what_can_be_done_now() {
     let s = state();
     let bar = menus(&s, false);
     let titles: Vec<_> = bar.iter().map(|m| m.label.as_str()).collect();
-    assert_eq!(titles, ["File", "Edit", "Selection", "View", "Go", "Assistant", "Help"]);
+    assert_eq!(titles, ["File", "Edit", "Selection", "PDF", "View", "Go", "Assistant", "Help"]);
     assert!(item(&bar, "File", "Open File…").1);
     assert!(!item(&bar, "File", "Close Book").1, "there is no book to close");
     assert!(!item(&bar, "Edit", "Paste").1, "there is no text box");
@@ -556,4 +563,131 @@ fn nothing_below_the_interface_knows_a_toolkit() {
     let mut bad = Vec::new();
     look(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut bad);
     assert!(bad.is_empty(), "{bad:?}");
+}
+
+// Editing a PDF
+
+fn edits_sent(fx: &[Effect]) -> Option<(u64, usize)> {
+    fx.iter().find_map(|e| match e {
+        Effect::Edit { rev, edits } => Some((*rev, edits.len())),
+        _ => None,
+    })
+}
+
+fn edited(s: &mut State, rev: u64, text: &str) {
+    let done = Edited { sizes: vec![[400.0, 600.0]; 2], texts: vec![(0, page(text))], remark: None };
+    update(s, Action::Edited("k".into(), rev, Ok(Box::new(done))));
+}
+
+#[test]
+fn an_edit_can_be_undone_and_redone() {
+    let mut s = with_book(&[A, B]);
+    choose(&mut s, 0, 0, 8);
+    let fx = update(&mut s, Action::Cmd(Cmd::Highlight));
+    assert_eq!(edits_sent(&fx), Some((1, 1)));
+    // Until the page has been read again, positions in it are not certain.
+    choose(&mut s, 0, 0, 8);
+    assert_eq!(edits_sent(&update(&mut s, Action::Cmd(Cmd::Underline))), None);
+    assert!(s.notice.take().unwrap().contains("last change"));
+    edited(&mut s, 1, A);
+    assert_eq!(s.book.as_ref().unwrap().selection, None);
+
+    assert!(Cmd::Undo.enabled(&s) && !Cmd::Redo.enabled(&s));
+    assert_eq!(edits_sent(&update(&mut s, Action::Cmd(Cmd::Undo))), Some((2, 0)));
+    edited(&mut s, 2, A);
+    assert!(!Cmd::Undo.enabled(&s) && Cmd::Redo.enabled(&s));
+    assert_eq!(edits_sent(&update(&mut s, Action::Cmd(Cmd::Redo))), Some((3, 1)));
+    // An answer to an older request changes nothing.
+    edited(&mut s, 2, "stale");
+    assert_eq!(s.book.as_ref().unwrap().best_text(0).unwrap(), A);
+    edited(&mut s, 3, A);
+
+    let bar = menus(&s, false);
+    assert_eq!(item(&bar, "Edit", "Undo Change").0, &Run::Cmd(Cmd::Undo));
+    assert_eq!(item(&menus(&s, true), "Edit", "Undo").0, &Run::Edit(Edit::Undo));
+}
+
+#[test]
+fn a_refused_edit_leaves_the_others() {
+    let mut s = with_book(&[A, B]);
+    choose(&mut s, 0, 0, 8);
+    update(&mut s, Action::Cmd(Cmd::Highlight));
+    edited(&mut s, 1, A);
+    choose(&mut s, 0, 0, 8);
+    update(&mut s, Action::Cmd(Cmd::DeleteText));
+    update(&mut s, Action::Edited("k".into(), 2, Err("No".into())));
+    assert_eq!(s.book.as_ref().unwrap().edit.edits.len(), 1);
+    assert_eq!(s.notice.as_deref(), Some("No"));
+}
+
+#[test]
+fn the_form_changes_only_what_was_changed() {
+    let mut s = with_book(&[A, B]);
+    choose(&mut s, 0, 3, 9);
+    let fx = update(&mut s, Action::Cmd(Cmd::EditText));
+    // Blank ends are left out.
+    assert!(matches!(fx[..], [Effect::Look(0, 4)]), "{fx:?}");
+    let look = Look { size: 11.0, family: Family::Own, bold: true, ..Look::default() };
+    update(&mut s, Action::Look("k".into(), look));
+    let form = |s: &State| s.book.as_ref().unwrap().edit.form.clone();
+    assert_eq!(form(&s).unwrap().text, "moon");
+    // Nothing changed, so nothing happens.
+    assert_eq!(edits_sent(&update(&mut s, Action::ApplyForm)), None);
+    assert!(form(&s).is_none());
+
+    choose(&mut s, 0, 4, 8);
+    update(&mut s, Action::Cmd(Cmd::EditText));
+    update(&mut s, Action::Look("k".into(), look));
+    let mut next = form(&s).unwrap();
+    next.look.family = Family::Mono;
+    next.look.size = 20.0;
+    update(&mut s, Action::Form(next));
+    let fx = update(&mut s, Action::ApplyForm);
+    let Some(Effect::Edit { edits, .. }) = fx.first() else { panic!("{fx:?}") };
+    let style = Restyle { family: Some(Family::Mono), size: Some(20.0), ..Restyle::default() };
+    assert_eq!(edits[..], [PdfEdit::Retype { page: 0, range: 4..8, text: "moon".into(), style }]);
+}
+
+#[test]
+fn escape_leaves_the_form_before_the_selection() {
+    let mut s = with_book(&[A, B]);
+    choose(&mut s, 0, 0, 3);
+    update(&mut s, Action::Cmd(Cmd::Comment));
+    update(&mut s, Action::Cmd(Cmd::Escape));
+    let b = s.book.as_ref().unwrap();
+    assert!(b.edit.form.is_none() && b.selection.is_some());
+    update(&mut s, Action::Cmd(Cmd::AddText));
+    assert!(s.book.as_ref().unwrap().edit.placing);
+    update(&mut s, Action::PlaceText(1, [10.0, 20.0]));
+    let b = s.book.as_ref().unwrap();
+    assert!(!b.edit.placing && b.edit.form.is_some());
+}
+
+#[test]
+fn the_copy_is_named_once() {
+    let mut s = with_book(&[A, B]);
+    choose(&mut s, 0, 0, 3);
+    update(&mut s, Action::Cmd(Cmd::Highlight));
+    edited(&mut s, 1, A);
+    for first in [true, false] {
+        update(&mut s, Action::Saved("k".into(), Ok("/x/tides (edited).pdf".into())));
+        assert_eq!(s.notice.take().is_some_and(|n| n.contains("tides (edited).pdf")), first);
+    }
+    assert!(s.book.as_ref().unwrap().edit.saved);
+    assert_eq!(s.settings.recent.iter().filter(|r| r.path.ends_with("tides (edited).pdf")).count(), 1);
+}
+
+#[test]
+fn only_the_pages_of_a_pdf_can_be_edited() {
+    let mut s = with_book(&[A, B]);
+    choose(&mut s, 0, 0, 3);
+    assert!(Cmd::EditText.enabled(&s) && Cmd::Highlight.enabled(&s));
+    update(&mut s, Action::Cmd(Cmd::ToggleText));
+    choose(&mut s, 0, 0, 3);
+    assert!(!Cmd::EditText.enabled(&s) && !Cmd::Highlight.enabled(&s) && !Cmd::ToggleEdit.enabled(&s));
+    assert_eq!(edits_sent(&update(&mut s, Action::Cmd(Cmd::Highlight))), None);
+    assert!(s.notice.take().is_some());
+    // Pressing Delete out of habit is no reason for a message.
+    update(&mut s, Action::Cmd(Cmd::DeleteText));
+    assert_eq!(s.notice, None);
 }

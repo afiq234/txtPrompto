@@ -1,13 +1,17 @@
 //! Books. Whatever the file format, the rest of the app sees a `Book` with
 //! numbered pages and text per page.
 
+pub mod edit;
+pub mod fonts;
 pub mod engine;
 pub mod epub;
 pub mod flow;
+mod order;
 
 use std::{path::PathBuf, sync::Arc};
 
 pub use flow::FlowPage;
+use pdfium_render::prelude::*;
 
 pub const EXTENSIONS: &[&str] =
     &["pdf", "epub", "md", "markdown", "txt", "text", "html", "htm", "xhtml", "png", "jpg", "jpeg", "webp"];
@@ -34,6 +38,8 @@ pub struct Book {
     pub key: String,
     pub title: String,
     pub kind: Kind,
+    /// Its pages can be edited.
+    pub pdf: bool,
     /// Width and height of each page in points. Zero for flowing books.
     pub sizes: Vec<[f32; 2]>,
     pub flow: Vec<Arc<FlowPage>>,
@@ -56,6 +62,67 @@ impl Book {
 pub struct PageText {
     pub chars: Vec<char>,
     pub boxes: Vec<[f32; 4]>,
+    /// Comments, each with where it sits.
+    pub notes: Vec<([f32; 4], String)>,
+}
+
+/// How a PDF page's own space, which may be turned or cropped, maps to the
+/// page as shown, in points from the top left.
+#[derive(Clone, Copy, Debug)]
+pub struct PageMap {
+    o: [f32; 2],
+    x: [f32; 2],
+    y: [f32; 2],
+    pub size: [f32; 2],
+}
+
+impl PageMap {
+    pub fn of(page: &PdfPage) -> Result<Self, PdfiumError> {
+        const PX: f32 = 50.0;
+        let config = PdfRenderConfig::new().scale_page_by_factor(PX);
+        let at = |x: f32, y: f32| -> Result<[f32; 2], PdfiumError> {
+            let (px, py) = page.points_to_pixels(PdfPoints::new(x), PdfPoints::new(y), &config)?;
+            Ok([px as f32 / PX, py as f32 / PX])
+        };
+        let (o, x, y) = (at(0.0, 0.0)?, at(100.0, 0.0)?, at(0.0, 100.0)?);
+        let step = |p: [f32; 2]| [(p[0] - o[0]) / 100.0, (p[1] - o[1]) / 100.0];
+        Ok(Self { o, x: step(x), y: step(y), size: [page.width().value, page.height().value] })
+    }
+
+    pub fn to_view(&self, px: f32, py: f32) -> [f32; 2] {
+        std::array::from_fn(|i| self.o[i] + self.x[i] * px + self.y[i] * py)
+    }
+
+    pub fn to_page(&self, at: [f32; 2]) -> [f32; 2] {
+        let d = [at[0] - self.o[0], at[1] - self.o[1]];
+        let det = self.x[0] * self.y[1] - self.x[1] * self.y[0];
+        [(d[0] * self.y[1] - d[1] * self.y[0]) / det, (self.x[0] * d[1] - self.x[1] * d[0]) / det]
+    }
+
+    pub fn view_rect(&self, r: &PdfRect) -> [f32; 4] {
+        let p = self.to_view(r.left().value, r.top().value);
+        let q = self.to_view(r.right().value, r.bottom().value);
+        [p[0].min(q[0]), p[1].min(q[1]), p[0].max(q[0]), p[1].max(q[1])]
+    }
+
+    pub fn rect(&self, z: [f32; 4]) -> PdfRect {
+        let (p, q) = (self.to_page([z[0], z[1]]), self.to_page([z[2], z[3]]));
+        PdfRect::new_from_values(p[1].min(q[1]), p[0].min(q[0]), p[1].max(q[1]), p[0].max(q[0]))
+    }
+}
+
+/// Merge character boxes into one band per line.
+pub fn bands(boxes: &[[f32; 4]]) -> Vec<[f32; 4]> {
+    let mut out: Vec<[f32; 4]> = Vec::new();
+    for b in boxes.iter().filter(|b| b[2] > b[0] && b[3] > b[1]) {
+        match out.last_mut() {
+            Some(l) if (b[1] + b[3]) / 2.0 > l[1] && (b[1] + b[3]) / 2.0 < l[3] && b[0] < l[2] + 40.0 && b[2] > l[0] => {
+                *l = [l[0].min(b[0]), l[1].min(b[1]), l[2].max(b[2]), l[3].max(b[3])];
+            }
+            _ => out.push(*b),
+        }
+    }
+    out
 }
 
 struct Line {

@@ -6,6 +6,7 @@
 //! pointer, and puts it all on screen.
 
 mod bars;
+mod editing;
 pub mod flow;
 pub mod geometry;
 
@@ -17,11 +18,12 @@ use std::{
 };
 
 use gpui_kit::{component::scroll::ScrollableElement, prelude::*, *};
-use promto_kit::{Loader, chip_on, icon};
+use promto_kit::{Loader, chip_on, icon, icon_button};
 
 use self::{
+    editing::EditForm,
     flow::{FlowLayout, Look},
-    geometry::{GAP, MARGIN, Stack, bands, nearest, word_at},
+    geometry::{GAP, MARGIN, Stack, nearest, word_at},
 };
 use super::{
     model::{AppModel, ModelEvent, act, on_click},
@@ -31,10 +33,11 @@ use crate::{
     action::{Action, Cmd},
     color::{Picture, Rgb},
     doc::{
-        self, Kind,
+        self, Kind, bands,
+        edit::Family,
         engine::{Shot, Tint},
     },
-    state::{Selection, Spot, Zoom},
+    state::{FormFor, Selection, Spot, Zoom},
 };
 
 /// No picture wider than this, whatever the zoom, to bound memory.
@@ -74,6 +77,9 @@ pub struct Reader {
     /// Around the selection on screen.
     chosen: Option<Bounds<Pixels>>,
     tools_width: Pixels,
+    /// Comments on screen.
+    notes: Vec<(Bounds<Pixels>, SharedString)>,
+    form: Option<Entity<EditForm>>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -90,6 +96,8 @@ struct Scene {
     pictures: Vec<(Bounds<Pixels>, Arc<RenderImage>)>,
     frames: Vec<(Bounds<Pixels>, Hsla)>,
     marks: Vec<(Bounds<Pixels>, Hsla)>,
+    /// New text as it is being typed, with the box around it.
+    draft: Option<(Bounds<Pixels>, Vec<ShapedLine>, Hsla)>,
     /// Paint the laid-out text at this place.
     text: Option<Point<Pixels>>,
     cursor: Option<Hitbox>,
@@ -140,6 +148,8 @@ impl Reader {
             press: None,
             chosen: None,
             tools_width: px(480.0),
+            notes: Vec::new(),
+            form: None,
             _subscriptions: subscriptions,
         }
     }
@@ -169,9 +179,31 @@ impl Reader {
         nearest(b.texts.get(page)?.as_ref()?, x, y, near).map(|i| (page, i))
     }
 
+    /// The page under a point, and where on it.
+    fn point_at(&self, at: Point<Pixels>) -> Option<(usize, [f32; 2])> {
+        let stack = self.stack.as_ref()?;
+        let at = at - self.origin;
+        let (page, [x, y]) = stack.nearest_page(f32::from(at.x), f32::from(at.y));
+        let [_, _, w, h] = stack.place(page).map(|v| v / stack.scale);
+        (x >= 0.0 && y >= 0.0 && x <= w && y <= h).then_some((page, [x, y]))
+    }
+
     // The pointer: drag to select, double-click for a word, click to clear
 
     fn pressed(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let edit = self.model.read(cx).state.book.as_ref().map(|b| (b.edit.form.is_some(), b.edit.placing));
+        match edit {
+            // The text being changed stays chosen until the form is done.
+            Some((true, _)) => return,
+            Some((_, true)) => {
+                window.focus(&self.focus, cx);
+                if let Some((page, at)) = self.point_at(e.position) {
+                    act(&self.model, Action::PlaceText(page, at), cx);
+                }
+                return;
+            }
+            _ => {}
+        }
         window.focus(&self.focus, cx);
         if e.click_count == 2 {
             self.press = None;
@@ -282,13 +314,19 @@ impl Reader {
         let tint = Tint { paper: t.paper, ink: t.ink };
         let shot = |page: usize| {
             let width = (b.info.sizes[page][0] * stack.scale * pixels).round() as u32;
-            Shot { page, width: width.clamp(1, MAX_PIXELS), tint }
+            Shot { page, width: width.clamp(1, MAX_PIXELS), tint, rev: b.edit.shown }
         };
+        self.notes.clear();
         for page in first..=last {
             let [x, y, w, h] = stack.place(page).map(px);
             let rect = Bounds::new(bounds.origin + point(x, y), size(w, h));
             scene.fills.push((rect, hsla(t.paper), px(3.0)));
-            if let Some((_, image)) = self.pictures.get(&page) {
+            // The picture from before the page was turned has another shape.
+            let fits = |i: &RenderImage| {
+                let z = i.size(0);
+                (z.width.0 as f32 / z.height.0.max(1) as f32 - w / h).abs() < 0.02 * (w / h)
+            };
+            if let Some((_, image)) = self.pictures.get(&page).filter(|(_, i)| fits(i)) {
                 scene.pictures.push((rect, image.clone()));
             }
             scene.frames.push((rect, hsla(t.border)));
@@ -300,6 +338,16 @@ impl Reader {
             for hit in found(&text.chars, &s.query) {
                 let boxes = bands(&text.boxes[hit]);
                 scene.marks.extend(boxes.into_iter().map(|z| (on_screen(z).dilate(px(1.0)), style::marker(&t))));
+            }
+            self.notes.extend(text.notes.iter().map(|(z, note)| (on_screen(*z), note.clone().into())));
+            if let Some(form) = &b.edit.form
+                && let FormFor::Spot { page: on, at } = form.what
+                && on == page
+            {
+                let from = rect.origin + point(px(at[0] * stack.scale), px(at[1] * stack.scale));
+                let draft = draft(&form.text, &form.look, stack.scale, from, hsla(t.ink), window, cx);
+                self.chosen = Some(draft.0);
+                scene.draft = Some(draft);
             }
             if let Some(range) = b.selection.and_then(|s| s.on_page(page, text.chars.len())) {
                 for z in bands(&text.boxes[range]) {
@@ -407,7 +455,11 @@ impl Reader {
     /// Show a text pointer over text.
     fn cursor(&self, window: &mut Window, cx: &App) -> Option<Hitbox> {
         let at = window.mouse_position();
-        (self.view.contains(&at) && (self.press.is_some() || self.spot_at(at, false, cx).is_some()))
+        let b = self.model.read(cx).state.book.as_ref()?;
+        if b.edit.form.is_some() {
+            return None;
+        }
+        (self.view.contains(&at) && (b.edit.placing || self.press.is_some() || self.spot_at(at, false, cx).is_some()))
             .then(|| window.insert_hitbox(self.view, HitboxBehavior::Normal))
     }
 
@@ -424,6 +476,14 @@ impl Reader {
         for (rect, color) in scene.marks {
             window.paint_quad(gpui_kit::fill(rect, color).corner_radii(px(2.0)));
         }
+        if let Some((area, lines, edge)) = scene.draft {
+            window.paint_quad(outline(area.dilate(px(3.0)), edge, BorderStyle::Dashed).corner_radii(px(2.0)));
+            let step = area.size.height / lines.len().max(1) as f32;
+            for (i, line) in lines.iter().enumerate() {
+                let at = area.origin + point(px(0.0), step * i as f32);
+                line.paint(at, step, TextAlign::Left, None, window, cx).ok();
+            }
+        }
         if let (Some(origin), Some(flow)) = (scene.text, &self.flow) {
             for l in &flow.blocks {
                 let at = origin + l.at;
@@ -433,7 +493,8 @@ impl Reader {
             }
         }
         if let Some(over) = &scene.cursor {
-            window.set_cursor_style(CursorStyle::IBeam, over);
+            let placing = self.model.read(cx).state.book.as_ref().is_some_and(|b| b.edit.placing);
+            window.set_cursor_style(if placing { CursorStyle::Crosshair } else { CursorStyle::IBeam }, over);
         }
         for old in self.dropped.drain(..) {
             window.drop_image(old).ok();
@@ -589,20 +650,81 @@ impl Reader {
             }))
     }
 
+    /// Open and close the form as the state says.
+    fn follow_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let form = self.model.read(cx).state.book.as_ref().and_then(|b| b.edit.form.clone());
+        match form {
+            Some(f) => {
+                if self.form.as_ref().is_none_or(|old| old.read(cx).what != f.what) {
+                    self.form = Some(cx.new(|cx| EditForm::new(self.model.clone(), &f, window, cx)));
+                }
+            }
+            None if self.form.take().is_some() => {
+                // Give the keys back to the page.
+                let focus = self.focus.clone();
+                window.defer(cx, move |window, cx| focus.focus(window, cx));
+            }
+            None => {}
+        }
+    }
+
+    /// The form, under the text it is about or over it, where there is room.
+    fn beside(&self, form: Entity<EditForm>) -> AnyElement {
+        let view = self.view;
+        const TALL: Pixels = px(250.0);
+        let edge = px(8.0);
+        let width = px(400.0).min(view.size.width - edge * 2.0);
+        let around = self.chosen.unwrap_or(Bounds::new(view.center(), Size::default()));
+        let left = (around.center().x - width / 2.0).min(view.right() - edge - width).max(view.left() + edge);
+        let place = div().absolute().left(left - view.left()).w(width);
+        if around.bottom() + TALL < view.bottom() || around.top() - TALL < view.top() {
+            let top = (around.bottom() + edge).min(view.bottom() - TALL).max(view.top() + edge);
+            place.top(top - view.top())
+        } else {
+            place.bottom(view.bottom() - around.top() + edge)
+        }
+        .child(form)
+        .into_any_element()
+    }
+
+    /// A sign at each comment. Pointing at it shows the words.
+    fn comments(&self, cx: &App) -> Vec<AnyElement> {
+        let accent = hsla(self.model.read(cx).state.theme().accent);
+        let view = self.view;
+        let shown = self.notes.iter().filter(|(z, _)| z.top() > view.top() && z.bottom() < view.bottom());
+        shown
+            .enumerate()
+            .map(|(i, (z, note))| {
+                div()
+                    .absolute()
+                    .left(z.right() - view.left() - px(4.0))
+                    .top(z.top() - view.top() - px(14.0))
+                    .child(icon_button(("comment", i), "message-square-text", note.clone()).text_color(accent))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
     /// Tools beside a finished selection, kept inside the reader.
     fn tools(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let s = &self.model.read(cx).state;
-        s.book.as_ref()?.selection.filter(|x| x.done)?;
+        let b = s.book.as_ref()?;
+        if let Some(form) = &self.form {
+            return Some(self.beside(form.clone()));
+        }
+        b.selection.filter(|x| x.done)?;
         let (around, view) = (self.chosen?, self.view);
         if !around.intersects(&view) {
             return None;
         }
-        const TALL: Pixels = px(42.0);
-        let below = around.bottom() + px(54.0) < view.bottom();
+        // PDFs have a second row, for editing.
+        let tall = if b.info.pdf && !b.is_flowing() { px(70.0) } else { px(42.0) };
+        let room = tall + px(12.0);
+        let below = around.bottom() + room < view.bottom();
         let top = if below {
             around.bottom() + px(8.0)
         } else {
-            (around.top() - px(8.0)).clamp(view.top() + px(54.0), view.bottom() - px(8.0)) - TALL
+            (around.top() - px(8.0)).max(view.top() + room).min(view.bottom() - px(8.0)) - tall
         };
         let room = (view.size.width - px(16.0)).max(px(100.0));
         let width = self.tools_width.min(room);
@@ -635,6 +757,51 @@ impl Reader {
     }
 }
 
+/// Roughly what will be written, to see where it will sit.
+fn draft(
+    text: &str,
+    look: &doc::edit::Look,
+    scale: f32,
+    at: Point<Pixels>,
+    ink: Hsla,
+    window: &Window,
+    cx: &App,
+) -> (Bounds<Pixels>, Vec<ShapedLine>, Hsla) {
+    let family = match look.family {
+        Family::Named(name) => name,
+        Family::Serif => "Times New Roman",
+        Family::Mono => "Courier New",
+        Family::Sans | Family::Own => "Arial",
+    };
+    let mut font = font(style::font_named(family, cx));
+    if look.bold {
+        font.weight = FontWeight::BOLD;
+    }
+    if look.italic {
+        font.style = FontStyle::Italic;
+    }
+    // Black is what the theme draws as ink.
+    let color = if look.color == [0; 3] { ink } else { hsla(Rgb(look.color[0], look.color[1], look.color[2])) };
+    let size = px(look.size * scale);
+    let lines: Vec<ShapedLine> = text
+        .split('\n')
+        .map(|l| {
+            let run = TextRun {
+                len: l.len(),
+                font: font.clone(),
+                color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            window.text_system().shape_line(SharedString::from(l.to_owned()), size, &[run], None)
+        })
+        .collect();
+    let width = lines.iter().map(|l| l.width()).fold(size, Pixels::max);
+    let area = Bounds::new(at, gpui_kit::size(width, size * 1.25 * lines.len() as f32));
+    (area, lines, ink.opacity(0.5))
+}
+
 fn found(chars: &[char], query: &str) -> Vec<Range<usize>> {
     if query.trim().chars().count() < 2 { Vec::new() } else { doc::find(chars, query) }
 }
@@ -661,10 +828,12 @@ impl<T: 'static> DeferInView<T> for Context<'_, T> {
 }
 
 impl Render for Reader {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_form(window, cx);
         let s = &self.model.read(cx).state;
         let backdrop = hsla(s.backdrop().bg);
         let flowing = self.is_flowing(cx);
+        let editing = !flowing && s.book.as_ref().is_some_and(|b| b.edit.bar);
         let text_face = flowing && s.book.as_ref().is_some_and(|b| b.info.kind == Kind::Paged);
         let how = motion(s.settings.loading);
         let (body, over, bar) = (cx.entity(), cx.entity(), self.scroll.clone());
@@ -674,6 +843,7 @@ impl Render for Reader {
             .flex_col()
             .bg(backdrop)
             .when(text_face, |el| el.child(bars::text_bar(&self.model, cx)))
+            .when(editing, |el| el.child(editing::bar(&self.model, cx)))
             .child(
                 div()
                     .relative()
@@ -700,6 +870,7 @@ impl Render for Reader {
                                             .justify_center()
                                             .child(Loader::new("drawing-page", "Drawing the page").motion(how).bare())
                                     })
+                                    .when(!flowing, |s| s.children(this.comments(cx)))
                                     .children(this.tools(cx))
                             })
                         })),
@@ -717,6 +888,11 @@ impl Reader {
         let [l, t, r, b] = char_box.map(|v| v * stack.scale);
         let at = |a: f32, b: f32| self.origin + point(px(x + a), px(y + b));
         Some(Bounds::from_corners(at(l, t), at(r, b)))
+    }
+
+    /// Which change to the PDF the picture of a page shows.
+    pub fn picture_rev(&self, page: usize) -> Option<u64> {
+        self.pictures.get(&page).map(|(shot, _)| shot.rev)
     }
 
     pub fn picture_count(&self) -> usize {

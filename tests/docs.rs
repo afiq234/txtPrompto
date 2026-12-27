@@ -90,7 +90,7 @@ fn pages_are_drawn_in_the_theme() {
     engine.send(ToEngine::Open(fixture("tides.pdf")));
     let paper = txtpromto::color::Rgb(10, 20, 30);
     let ink = txtpromto::color::Rgb(200, 210, 220);
-    engine.send(ToEngine::Want(vec![Shot { page: 0, width: 420, tint: Tint { paper, ink } }]));
+    engine.send(ToEngine::Want(vec![Shot { page: 0, width: 420, tint: Tint { paper, ink }, rev: 0 }]));
     let img = loop {
         if let FromEngine::Shot(_, _, img) = rx.recv_timeout(Duration::from_secs(20)).unwrap() {
             break img;
