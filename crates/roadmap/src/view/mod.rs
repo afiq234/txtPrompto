@@ -423,7 +423,7 @@ impl Render for RoadmapView {
                 .min_h_0()
                 .map(|s| {
                     if empty {
-                        s.flex().items_center().justify_center().p_4().child(self.blank())
+                        s.flex().items_center().justify_center().p_4().child(div().w_full().child(self.blank()))
                     } else {
                         s.child(self.canvas.clone())
                     }

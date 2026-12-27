@@ -37,8 +37,10 @@ that provider.
 
 ## Roadmaps
 
-The wand at the right end of the toolbar (Ctrl+M) opens a tab beside the book and
-draws a roadmap: what to learn first, and where it leads.
+The wand at the right end of the toolbar (Ctrl+M) opens a roadmap beside the
+book: what to learn first, and where it leads. Drag the edge between them to share the
+room, or drag a tab to the other side to swap them. Dropped on the other tab bar, or
+in a narrow window, they become two tabs over one place.
 
 Choose what to draw from the menu at the top left of the tab:
 
