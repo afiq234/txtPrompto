@@ -4,7 +4,7 @@
 use gpui_kit::{component::Selectable, prelude::*, *};
 use promto_kit::{
     ActivePalette, BarItem, BarMenu, EmptyState, Loader, MenuBar, Motion, Palette, Row, SliderRow, SliderRowEvent,
-    Swatch, Toast, card, chip, icon, icon_button, modal, primary, quote,
+    Swatch, Toast, card, chip, choice, icon, icon_button, modal, primary, quote,
 };
 
 actions!(gallery, [Butterflies, Spinner, Still, OpenDialog]);
@@ -141,6 +141,7 @@ impl Render for Gallery {
             .child(swatches)
             .child(rows)
             .child(self.slider.clone())
+            .child(choice("choice", icon("lightbulb"), "One of a few choices"))
             .child(quote("Someone else's words.", cx));
         let right = div()
             .flex_1()

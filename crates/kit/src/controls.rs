@@ -29,6 +29,23 @@ pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button 
     Button::new(id).outline().small().label(label)
 }
 
+/// A roomy outlined button as wide as its container, with its words at the
+/// start, so that a stack of them lines up on both sides.
+pub fn choice(id: impl Into<ElementId>, symbol: Icon, label: impl Into<SharedString>) -> Button {
+    let label = label.into();
+    // The button centres its own label, so the content is laid out here.
+    Button::new(id).outline().w_full().h(px(40.0)).px(px(14.0)).accessibility_label(label.clone()).child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(symbol.with_size(Size::Small).flex_none())
+            .child(div().flex_1().min_w_0().truncate().child(label)),
+    )
+}
+
 /// A chip on a surface with its own colours, such as a sheet of paper in a
 /// dark window. `ink` is the colour of words on that surface.
 pub fn chip_on(ink: Hsla, id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Button {
