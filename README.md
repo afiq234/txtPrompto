@@ -37,13 +37,17 @@ that provider.
 
 ## Roadmaps
 
-The wand at the right end of the toolbar (Ctrl+M) opens a tab beside the book and
-draws a roadmap: what to learn first, and where it leads.
+The wand at the right end of the toolbar (Ctrl+M) opens a roadmap beside the
+book: what to learn first, and where it leads. Drag the edge between them to share the
+room, or drag a tab to the other side to swap them. Dropped on the other tab bar, or
+in a narrow window, they become two tabs over one place.
+
+Choose what to draw from the menu at the top left of the tab:
 
 - **Whole book** reads all of it. A book too long for one question is read in parts
   first, and each part is one request to the model.
-- **Chapter** draws one chapter from the table of contents.
-- **Ask** draws what you describe, from the pages that say most about it.
+- **A chapter** from the table of contents draws only that.
+- **Ask for something** draws what you describe, from the pages that say most about it.
 
 Drag to move, Ctrl+wheel to zoom, and click a topic to go to its page. The model you
 chose writes only the outline, as Mermaid text. The layout and the drawing are done on

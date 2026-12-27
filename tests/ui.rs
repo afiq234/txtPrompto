@@ -630,20 +630,24 @@ fn a_roadmap_from_the_button_to_the_page() {
         assert!(ui.shows("Generate"), "the map is still in front");
         ui.click("Neap tides");
         assert_eq!(ui.read(|s| s.book.as_ref().unwrap().page), 1);
-        assert!(!ui.shows("Generate") && ui.shows("Roadmap tab"), "the book is in front");
+        assert!(ui.shows("Generate") && ui.shows("Page"), "the book went there, beside the map");
+        ui.shot(&format!("roadmap-beside-{theme}"));
 
         // In the reader's own words.
-        ui.press("ctrl-m");
-        ui.click("Ask");
+        ui.click("Whole book");
+        ui.shot(&format!("roadmap-picker-{theme}"));
+        ui.click("Ask for something");
         ui.type_in("only the neap tides");
         ui.shot(&format!("roadmap-ask-{theme}"));
         ui.press("enter");
         ui.until("the second map", |ui| ui.shows("Earlier roadmaps"));
         assert!(asked.recv().unwrap().contains("only the neap tides"));
 
-        // Going to a page shows it, and closing leaves only the book.
-        ui.act(Action::Cmd(Cmd::LastPage));
-        assert!(!ui.shows("Generate"));
+        // The wand puts it away and brings it back.
+        ui.press("ctrl-m");
+        assert!(!ui.shows("Generate") && ui.shows("Roadmap tab"));
+        ui.press("ctrl-m");
+        assert!(ui.shows("Generate") && ui.shows("Page"));
         ui.click("Close the roadmap");
         assert!(!ui.shows("Roadmap tab"));
     }
@@ -659,7 +663,9 @@ fn a_roadmap_can_be_stopped_or_fail() {
     });
     ui.open("tides.epub");
     ui.press("ctrl-m");
-    ui.click("Chapter");
+    ui.click("Whole book");
+    ui.shot("roadmap-picker");
+    ui.click("The Tidal Clock");
     ui.shot("roadmap-chapter");
     ui.click("Generate");
     ui.until("what went wrong", |ui| {
@@ -675,4 +681,77 @@ fn a_roadmap_can_be_stopped_or_fail() {
     // Another book has nothing to do with this map.
     ui.open("tides.pdf");
     assert!(!ui.shows("Roadmap tab"));
+}
+
+#[test]
+fn tabs_can_be_dragged_apart_and_together() {
+    let mut ui = start("daylight", |_, _| {});
+    ui.open("tides.pdf");
+    ui.click("Roadmap (Ctrl+M)");
+    let at = |ui: &mut Ui, name: &str| ui.with(|w, _| w.find_all_by_label(name)[0].bounds().center());
+    let both = |ui: &mut Ui| ui.shows("Page") && ui.shows("Generate");
+    let (book, map) = (at(&mut ui, "Book tab"), at(&mut ui, "Roadmap tab"));
+    assert!(both(&mut ui) && book.x < map.x, "the book is on the left");
+
+    // Each to the other side.
+    ui.drag(map, point(px(100.0), px(500.0)));
+    assert!(both(&mut ui) && at(&mut ui, "Roadmap tab").x < at(&mut ui, "Book tab").x);
+    let from = at(&mut ui, "Book tab");
+    ui.drag(from, point(px(100.0), px(500.0)));
+    assert!(both(&mut ui) && at(&mut ui, "Book tab").x < at(&mut ui, "Roadmap tab").x);
+
+    // Onto its own bar does nothing. Onto the other makes two tabs of them.
+    let from = at(&mut ui, "Roadmap tab");
+    ui.drag(from, from + point(px(120.0), px(0.0)));
+    assert!(both(&mut ui));
+    ui.drag(from, point(px(300.0), from.y));
+    assert!(!ui.shows("Page") && ui.shows("Generate"));
+    ui.shot("panes-tabs");
+    ui.click("Book tab");
+    assert!(ui.shows("Page") && !ui.shows("Generate"));
+    ui.click("Roadmap tab");
+    // Going to a page shows it, as the map is in its way.
+    ui.act(Action::Cmd(Cmd::LastPage));
+    assert!(ui.shows("Page") && !ui.shows("Generate"));
+
+    // Dragged out again, and with the button.
+    let from = at(&mut ui, "Roadmap tab");
+    let to = point(px(700.0), px(500.0));
+    ui.with(|w, cx| {
+        w.pointer_move(from, None, cx);
+        w.pointer_down(from, MouseButton::Left, cx);
+        w.pointer_move(from + (to - from) * 0.5, Some(MouseButton::Left), cx);
+        w.pointer_move(to, Some(MouseButton::Left), cx);
+    });
+    ui.settle();
+    ui.shot("panes-dragging");
+    ui.with(|w, cx| w.pointer_up(to, MouseButton::Left, cx));
+    ui.settle();
+    assert!(both(&mut ui));
+    ui.click("Show as tabs");
+    assert!(!both(&mut ui));
+    ui.click("Side by side");
+    assert!(both(&mut ui));
+
+    // The edge between them moves.
+    let edge = at(&mut ui, "Roadmap tab");
+    let left = ui.with(|w, _| w.find_all_by_label("Roadmap tab")[0].bounds().left());
+    ui.drag(point(left - px(3.0), px(500.0)), point(left - px(103.0), px(500.0)));
+    let moved = edge.x - at(&mut ui, "Roadmap tab").x;
+    assert!((moved - px(100.0)).abs() < px(6.0), "{moved:?}");
+    ui.click("Close the roadmap");
+    assert!(ui.shows("Page") && !ui.shows("Roadmap tab"));
+}
+
+#[test]
+fn a_narrow_window_shows_one_at_a_time() {
+    let mut ui = start_sized("daylight", 640.0, 480.0, |_, _| {});
+    ui.open("tides.pdf");
+    ui.press("ctrl-m");
+    assert!(ui.shows("Generate") && !ui.shows("Page"));
+    assert!(!ui.shows("Side by side"), "there is no room for that");
+    ui.shot("panes-narrow");
+    // Room again.
+    ui.act(Action::Cmd(Cmd::ToggleAssistant));
+    assert!(ui.shows("Generate") && ui.shows("Page"));
 }

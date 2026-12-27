@@ -160,7 +160,7 @@ pub enum HostRequest {
     FocusComposer,
     FocusSearch,
     FocusPageBox,
-    /// Open the roadmap tab, or change between it and the book.
+    /// Show the roadmap, or put it out of sight.
     Roadmap,
     Fullscreen(bool),
     OpenFolder(PathBuf),

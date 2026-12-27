@@ -9,8 +9,8 @@ use super::{
     home::Home,
     keys::{self, Invoke, OpenMenuBar},
     model::{AppModel, ModelEvent, act},
+    panes::Panes,
     reader::Reader,
-    roadmap::RoadmapTab,
     settings::SettingsView,
     sidebar::Sidebar,
     style,
@@ -36,7 +36,8 @@ pub struct Shell {
     toolbar: Entity<Toolbar>,
     sidebar: Entity<Sidebar>,
     pub reader: Entity<Reader>,
-    pub roadmap: Entity<RoadmapTab>,
+    /// The reader, and the roadmap beside it.
+    panes: Entity<Panes>,
     assistant: Entity<Assistant>,
     home: Entity<Home>,
     /// What the open dialog needs to keep, made when it opens.
@@ -54,9 +55,8 @@ impl Shell {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let reader = cx.new(|cx| Reader::new(model.clone(), focus.clone(), cx));
-        let roadmap = cx.new(|cx| RoadmapTab::new(model.clone(), window, cx));
+        let panes = cx.new(|cx| Panes::new(model.clone(), reader.clone(), window, cx));
         let subscriptions = vec![
-            cx.observe(&roadmap, |_, _, cx| cx.notify()),
             cx.observe_in(&model, window, Self::follow),
             cx.subscribe_in(&model, window, |this, _, event: &ModelEvent, window, cx| {
                 if let ModelEvent::Host(request) = event {
@@ -74,7 +74,7 @@ impl Shell {
             assistant: cx.new(|cx| Assistant::new(model.clone(), window, cx)),
             home: cx.new(|cx| Home::new(model.clone(), cx)),
             reader,
-            roadmap,
+            panes,
             model,
             focus,
             settings: None,
@@ -128,7 +128,7 @@ impl Shell {
             HostRequest::FocusComposer => self.assistant.update(cx, |a, cx| a.focus_draft(window, cx)),
             HostRequest::FocusSearch => self.sidebar.update(cx, |s, cx| s.focus_search(window, cx)),
             HostRequest::FocusPageBox => self.toolbar.update(cx, |t, cx| t.focus_page_box(window, cx)),
-            HostRequest::Roadmap => self.roadmap.update(cx, |r, cx| r.toggle(cx)),
+            HostRequest::Roadmap => self.panes.update(cx, |p, cx| p.toggle_roadmap(cx)),
             HostRequest::Fullscreen(on) => {
                 if window.is_fullscreen() != on {
                     window.toggle_fullscreen();
@@ -211,15 +211,7 @@ impl Shell {
             )
         })
         .child(div().flex_1().min_w_0().h_full().map(|el| {
-            if !open {
-                return el.child(self.home.clone());
-            }
-            let page = match self.roadmap.read(cx).in_front() {
-                Some(map) => map.into_any_element(),
-                None => self.reader.clone().into_any_element(),
-            };
-            let page = div().flex_1().min_h_0().child(page);
-            el.flex().flex_col().child(self.roadmap.clone()).child(page)
+            if open { el.child(self.panes.clone()) } else { el.child(self.home.clone()) }
         }))
         .when(s.settings.assistant_open && !s.focus, |el| {
             el.child(
