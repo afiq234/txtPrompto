@@ -2,6 +2,11 @@
 [keys]
 "ctrl+o" = "open"
 "ctrl+w" = "close-book"
+"ctrl+q" = "quit"
+"ctrl+," = "settings"
+"ctrl+shift+p" = "command-palette"
+"ctrl+g" = "go-to-page"
+"ctrl+a" = "select-page"
 "ctrl+f" = "find"
 "ctrl+b" = "toggle-sidebar"
 "ctrl+j" = "toggle-assistant"
