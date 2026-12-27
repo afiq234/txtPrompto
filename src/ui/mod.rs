@@ -25,6 +25,8 @@ pub struct View {
     pub focus_search: bool,
     styled: Option<String>,
     probed_at: f64,
+    /// The past session whose delete button was pressed once.
+    deleting: Option<usize>,
 }
 
 pub type Out = Vec<Action>;

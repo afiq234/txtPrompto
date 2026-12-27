@@ -59,6 +59,7 @@ impl App {
     }
 
     pub fn dispatch(&mut self, action: Action) {
+        self.state.now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
         for effect in update(&mut self.state, action) {
             use crate::action::Effect::{SaveMemory, SaveSettings};
             if self.persist || !matches!(effect, SaveMemory | SaveSettings) {

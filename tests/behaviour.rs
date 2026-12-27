@@ -167,6 +167,93 @@ fn an_answer_for_a_closed_book_goes_nowhere() {
     assert!(at("SaveMemory") < at("CloseBook"), "notes are saved before the book goes");
 }
 
+fn exchange(s: &mut State, question: &str) -> txtpromto::ai::Request {
+    update(s, Action::Draft(question.into()));
+    let (job, req, _) = the_ask(update(s, Action::Ask));
+    update(s, Action::Ai(job, AiEvent::Text(format!("About {question}"))));
+    update(s, Action::Ai(job, AiEvent::Done));
+    req
+}
+
+/// Close the book and open it again, through the file format.
+fn reopen(s: &State) -> State {
+    let b = s.book.as_ref().unwrap();
+    let saved = serde_json::to_string(&b.memory(&s.chat)).unwrap();
+    let mut new = state();
+    update(&mut new, Action::OpenPath("/x/tides.pdf".into()));
+    let memory = serde_json::from_str(&saved).unwrap();
+    update(&mut new, Action::Opened("/x/tides.pdf".into(), Ok((Box::new(b.info.clone()), memory))));
+    new
+}
+
+#[test]
+fn past_sessions_are_kept_and_can_be_continued() {
+    let mut s = with_book(&[A]);
+    exchange(&mut s, "One?");
+    let fx = update(&mut s, Action::Cmd(Cmd::NewChat));
+    assert!(fx.iter().any(|e| matches!(e, Effect::SaveMemory)));
+    assert!(s.chat.messages.is_empty());
+    update(&mut s, Action::Cmd(Cmd::NewChat));
+    assert_eq!(s.chat.past.len(), 1, "an empty session is not worth keeping");
+    exchange(&mut s, "Two?");
+
+    let mut s = reopen(&s);
+    assert_eq!(s.chat.messages[0].text, "Two?", "the open session is still open");
+    update(&mut s, Action::OpenSession(0));
+    assert_eq!(s.chat.messages[0].text, "One?");
+    assert_eq!(s.chat.past[0].messages[0].text, "Two?");
+    let req = exchange(&mut s, "More?");
+    assert_eq!(req.turns.len(), 3, "the model sees the session it continues");
+    update(&mut s, Action::OpenSession(9));
+    assert_eq!(s.chat.messages.len(), 4);
+}
+
+#[test]
+fn a_locked_session_is_not_changed_or_deleted() {
+    let mut s = with_book(&[A]);
+    exchange(&mut s, "One?");
+    update(&mut s, Action::LockSession(true));
+    let mut s = reopen(&s);
+    assert!(s.chat.locked);
+    let req = exchange(&mut s, "Two?");
+    assert_eq!(req.turns.len(), 1, "the question began a new session");
+    assert!(!s.chat.locked && s.chat.past[0].locked);
+    assert_eq!(s.chat.past[0].messages.len(), 2);
+    update(&mut s, Action::DeleteSession(0));
+    assert_eq!(s.chat.past.len(), 1);
+
+    update(&mut s, Action::OpenSession(0));
+    update(&mut s, Action::LockSession(false));
+    update(&mut s, Action::DeleteSession(0));
+    assert!(s.chat.past.is_empty());
+    assert_eq!(s.chat.messages[0].text, "One?");
+}
+
+#[test]
+fn leaving_a_session_stops_its_answer_and_keeps_what_came() {
+    let mut s = with_book(&[A]);
+    exchange(&mut s, "One?");
+    update(&mut s, Action::Cmd(Cmd::NewChat));
+    update(&mut s, Action::Draft("Two?".into()));
+    let fx = update(&mut s, Action::Ask);
+    assert!(fx.iter().any(|e| matches!(e, Effect::SaveMemory)), "a question is saved before its answer");
+    let (job, ..) = the_ask(fx);
+    assert_eq!(reopen(&s).chat.messages[1].error, "Stopped");
+    update(&mut s, Action::Ai(job, AiEvent::Text("Half".into())));
+    let fx = update(&mut s, Action::OpenSession(0));
+    assert!(fx.iter().any(|e| matches!(e, Effect::Cancel(j) if *j == job)));
+    update(&mut s, Action::Ai(job, AiEvent::Text("LATE".into())));
+    assert_eq!(s.chat.messages[1].text, "About One?");
+    assert_eq!(s.chat.past[0].messages[1].text, "Half");
+}
+
+#[test]
+fn books_saved_before_sessions_still_open() {
+    let old = r#"{"page":0,"transcripts":{},"messages":[{"role":"Reader","text":"Hi"},{"role":"Assistant","text":"Yes"}]}"#;
+    let m: BookMemory = serde_json::from_str(old).unwrap();
+    assert!(m.messages.len() == 2 && m.past.is_empty() && !m.locked);
+}
+
 #[test]
 fn transcribing_a_book_skips_done_pages_and_stops_on_error() {
     let mut s = with_book(&["", "", ""]);

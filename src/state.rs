@@ -147,6 +147,9 @@ impl OpenBook {
             page: self.page,
             transcripts: self.transcripts.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
             messages: chat.messages.clone(),
+            locked: chat.locked,
+            updated: chat.updated,
+            past: chat.past.clone(),
         }
     }
 }
@@ -164,7 +167,30 @@ pub struct Transcript {
 pub struct BookMemory {
     pub page: usize,
     pub transcripts: BTreeMap<String, Transcript>,
+    /// The session that was open, then its lock and time.
     pub messages: Vec<Message>,
+    pub locked: bool,
+    pub updated: u64,
+    /// The other sessions about this book.
+    pub past: Vec<Session>,
+}
+
+/// A conversation that is not open now, but can be opened again.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Session {
+    pub messages: Vec<Message>,
+    /// Kept as it is: no new questions, and it cannot be deleted.
+    pub locked: bool,
+    /// When it last changed, in seconds since 1970. Zero if unknown.
+    pub updated: u64,
+}
+
+/// What to call a session in a list: how it began.
+pub fn session_title(messages: &[Message]) -> String {
+    let Some(m) = messages.first() else { return "New session".into() };
+    let text = if m.quote.is_empty() { m.text.clone() } else { format!("{}: {}", m.text, m.quote) };
+    text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,6 +222,22 @@ pub struct Chat {
     pub messages: Vec<Message>,
     pub draft: String,
     pub job: Option<u64>,
+    pub locked: bool,
+    pub updated: u64,
+    /// Sessions left earlier, in the order they were left.
+    pub past: Vec<Session>,
+}
+
+impl Chat {
+    /// Put the open session away and leave an empty one. The draft stays.
+    pub fn put_away(&mut self) {
+        let messages = std::mem::take(&mut self.messages);
+        let locked = std::mem::take(&mut self.locked);
+        let updated = std::mem::take(&mut self.updated);
+        if !messages.is_empty() {
+            self.past.push(Session { messages, locked, updated });
+        }
+    }
 }
 
 #[derive(Default)]
@@ -274,6 +316,8 @@ pub struct State {
     pub focus: bool,
     pub notice: Option<String>,
     pub next_job: u64,
+    /// Seconds since 1970, set by the app before each action.
+    pub now: u64,
 }
 
 impl State {
@@ -294,6 +338,7 @@ impl State {
             focus: false,
             notice: None,
             next_job: 1,
+            now: 0,
         }
     }
 

@@ -163,6 +163,41 @@ fn a_conversation_reads_well() {
 }
 
 #[test]
+fn past_sessions_open_lock_and_delete() {
+    let mut h = start("dusk", |_, t| t.providers[0].command = "no-such-program".into());
+    open(&mut h, "tides.pdf");
+    for q in ["Why is there a second bulge on the far side of the Earth?", "What is a neap tide?", "Who first explained this?"] {
+        h.state_mut().dispatch(Action::Cmd(Cmd::NewChat));
+        h.state_mut().dispatch(Action::Draft(q.into()));
+        h.state_mut().dispatch(Action::Ask);
+        let job = h.state().state.chat.job.unwrap();
+        h.state_mut().dispatch(Action::Ai(job, AiEvent::Text(format!("An answer to: {q}"))));
+        h.state_mut().dispatch(Action::Ai(job, AiEvent::Done));
+    }
+    settle(&mut h);
+    click(&mut h, "Past sessions");
+    shot(&mut h, "sessions-first");
+    click(&mut h, "second bulge on the far side of the Earth?");
+    assert!(h.state().state.chat.messages[0].text.contains("second bulge"));
+    click(&mut h, "Lock this session");
+    assert!(h.state().state.chat.locked);
+    shot(&mut h, "session-locked");
+
+    h.state_mut().dispatch(Action::Cmd(Cmd::NewChat));
+    settle(&mut h);
+    click(&mut h, "Past sessions");
+    assert_eq!(h.get_all_by_label("Delete this session").count(), 2, "none for the locked one");
+    shot(&mut h, "sessions");
+    h.get_all_by_label("Delete this session").next().unwrap().click();
+    settle(&mut h);
+    assert_eq!(h.state().state.chat.past.len(), 3, "it asks first");
+    shot(&mut h, "sessions-delete");
+    h.get_by_label("Delete").click();
+    settle(&mut h);
+    assert_eq!(h.state().state.chat.past.len(), 2);
+}
+
+#[test]
 fn panels_hide_widen_and_come_back() {
     let mut h = start("dusk", |_, _| {});
     open(&mut h, "tides.pdf");

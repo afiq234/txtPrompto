@@ -39,7 +39,22 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
                     s.settings.recent.retain(|r| r.path != path);
                     s.settings.recent.insert(0, Recent { path, title: book.title.clone(), page, pages });
                     s.settings.recent.truncate(12);
-                    s.chat = Chat { messages: memory.messages, ..Default::default() };
+                    let mut messages = memory.messages;
+                    // The app went away before this answer came.
+                    if let Some(m) = messages.last_mut()
+                        && m.role == Role::Assistant
+                        && m.text.is_empty()
+                        && m.error.is_empty()
+                    {
+                        m.error = "Stopped".into();
+                    }
+                    s.chat = Chat {
+                        messages,
+                        locked: memory.locked,
+                        updated: memory.updated,
+                        past: memory.past,
+                        ..Default::default()
+                    };
                     let transcripts = memory
                         .transcripts
                         .into_iter()
@@ -139,7 +154,31 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
             }
         }
         Action::Draft(text) => s.chat.draft = text,
-        Action::StopAi => stop_chat(s, &mut fx),
+        Action::StopAi => {
+            stop_chat(s, &mut fx);
+            fx.push(Effect::SaveMemory);
+        }
+        Action::OpenSession(i) => {
+            if i < s.chat.past.len() {
+                stop_chat(s, &mut fx);
+                let session = s.chat.past.remove(i);
+                s.chat.put_away();
+                s.chat.messages = session.messages;
+                s.chat.locked = session.locked;
+                s.chat.updated = session.updated;
+                fx.extend([Effect::SaveMemory, Effect::FocusComposer]);
+            }
+        }
+        Action::DeleteSession(i) => {
+            if s.chat.past.get(i).is_some_and(|p| !p.locked) {
+                s.chat.past.remove(i);
+                fx.push(Effect::SaveMemory);
+            }
+        }
+        Action::LockSession(on) => {
+            s.chat.locked = on && !s.chat.messages.is_empty();
+            fx.push(Effect::SaveMemory);
+        }
         Action::Ai(job, event) => {
             if s.chat.job != Some(job) {
                 return fx;
@@ -159,6 +198,7 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
                 }
             }
             if s.chat.job.is_none() {
+                s.chat.updated = s.now;
                 fx.push(Effect::SaveMemory);
             }
         }
@@ -347,7 +387,8 @@ fn command(s: &mut State, cmd: Cmd, fx: &mut Vec<Effect>) {
         }
         Cmd::NewChat => {
             stop_chat(s, fx);
-            s.chat = Chat::default();
+            s.chat.put_away();
+            s.chat.draft.clear();
             fx.extend([Effect::SaveMemory, Effect::FocusComposer]);
         }
         Cmd::Copy => {
@@ -519,6 +560,10 @@ fn ask(s: &mut State, assist: &Assist, fx: &mut Vec<Effect>) {
     }
     sent += &question;
 
+    // A locked session stays as it is, so the question begins another one.
+    if s.chat.locked {
+        s.chat.put_away();
+    }
     let mut turns: Vec<Turn> = Vec::new();
     for m in &s.chat.messages {
         let text = if m.role == Role::Reader { &m.sent } else { &m.text };
@@ -546,6 +591,7 @@ fn ask(s: &mut State, assist: &Assist, fx: &mut Vec<Effect>) {
         error: String::new(),
     });
     s.chat.job = Some(job);
+    s.chat.updated = s.now;
     s.settings.assistant_open = true;
     leave_focus(s, fx);
     if let Some(sel) = s.book.as_mut().and_then(|b| b.selection.as_mut()) {
@@ -553,7 +599,7 @@ fn ask(s: &mut State, assist: &Assist, fx: &mut Vec<Effect>) {
     }
     let request =
         Request { model: s.model(), provider, system: s.tables.assists.system.clone(), turns, images: Vec::new() };
-    fx.push(Effect::Ask { job, request, page_image: picture });
+    fx.extend([Effect::SaveMemory, Effect::Ask { job, request, page_image: picture }]);
 }
 
 fn transcribe(s: &mut State, scope: Scope, fx: &mut Vec<Effect>) {

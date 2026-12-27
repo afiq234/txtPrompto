@@ -171,7 +171,7 @@ pub fn chip(ui: &mut Ui, t: &Theme, text: &str) -> Response {
     )
 }
 
-const ROW: f32 = 34.0;
+pub const ROW: f32 = 34.0;
 
 /// A full-width line with an icon, a title and small print on the right.
 pub fn row(ui: &mut Ui, t: &Theme, icon: &str, title: &str, note: &str, on: bool) -> Response {

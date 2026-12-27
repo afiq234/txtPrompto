@@ -38,6 +38,8 @@ on your machine.
   Translate it, or ask your own question.
 - **Helps with a page:** get a walkthrough, a summary, or a short quiz to check
   that you understood it.
+- **Remembers your sessions:** each book keeps its past conversations. Open one from
+  the clock button to carry on, or lock it so it stays as it is.
 - **Reads scans:** a vision model transcribes pictures of pages into text you can
   select and search. You can export the text as Markdown.
 - **Is easy on the eyes:** four themes, from Daylight to Midnight, recolour the

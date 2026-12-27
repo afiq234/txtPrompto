@@ -8,7 +8,7 @@ use super::{Out, View, style};
 use crate::{
     action::{Action, Cmd},
     data::{Place, Theme},
-    state::{Message, Role, State},
+    state::{Message, Role, State, session_title},
 };
 
 pub fn draw(ui: &mut Ui, s: &State, v: &mut View, t: &Theme, out: &mut Out) {
@@ -22,7 +22,7 @@ pub fn draw(ui: &mut Ui, s: &State, v: &mut View, t: &Theme, out: &mut Out) {
         egui::Panel::right("assistant").default_size(390.0).size_range(300.0..=(room * 0.6).max(320.0))
     };
     panel.frame(frame).show_collapsible(ui, &mut open, |ui| {
-        header(ui, s, out);
+        header(ui, s, v, t, out);
         let composer = ui.scope_id().with("composer-height");
         let below = ui.data(|d| d.get_temp::<f32>(composer)).unwrap_or(120.0);
         let height = (ui.available_height() - below - 10.0).max(60.0);
@@ -43,7 +43,7 @@ pub fn draw(ui: &mut Ui, s: &State, v: &mut View, t: &Theme, out: &mut Out) {
     }
 }
 
-fn header(ui: &mut Ui, s: &State, out: &mut Out) {
+fn header(ui: &mut Ui, s: &State, v: &mut View, t: &Theme, out: &mut Out) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         ui.label(RichText::new("Assistant").font(style::strong(14.0)));
@@ -60,12 +60,86 @@ fn header(ui: &mut Ui, s: &State, out: &mut Out) {
                 out.push(Action::Cmd(Cmd::WidenAssistant));
             }
             if !s.chat.messages.is_empty()
-                && style::icon_button(ui, icon::NOTE_PENCIL, "Start over (Ctrl+N)").clicked()
+                && style::icon_button(ui, icon::NOTE_PENCIL, "New session (Ctrl+N)").clicked()
             {
                 out.push(Action::Cmd(Cmd::NewChat));
             }
+            if !s.chat.messages.is_empty() {
+                let (symbol, hint) = if s.chat.locked {
+                    (icon::LOCK_SIMPLE, "Unlock this session")
+                } else {
+                    (icon::LOCK_SIMPLE_OPEN, "Lock this session so it stays as it is")
+                };
+                if style::icon_toggle(ui, symbol, hint, s.chat.locked).clicked() {
+                    out.push(Action::LockSession(!s.chat.locked));
+                }
+            }
+            if !s.chat.past.is_empty() {
+                history_menu(ui, s, v, t, out);
+            }
         });
     });
+}
+
+fn history_menu(ui: &mut Ui, s: &State, v: &mut View, t: &Theme, out: &mut Out) {
+    let r = style::icon_button(ui, icon::CLOCK_COUNTER_CLOCKWISE, "Past sessions");
+    if r.clicked() {
+        v.deleting = None;
+    }
+    egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        ui.set_width(330.0);
+        ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+        ui.label(RichText::new("Sessions").size(12.0).color(t.muted.0));
+        ScrollArea::vertical().id_salt("sessions").max_height(360.0).show(ui, |ui| {
+            if !s.chat.messages.is_empty() {
+                let symbol = if s.chat.locked { icon::LOCK_SIMPLE } else { icon::CHAT_CIRCLE };
+                if style::row(ui, t, symbol, &session_title(&s.chat.messages), "Open now", true).clicked() {
+                    ui.close();
+                }
+            }
+            let mut order: Vec<usize> = (0..s.chat.past.len()).collect();
+            order.sort_by_key(|&i| std::cmp::Reverse((s.chat.past[i].updated, i)));
+            for i in order {
+                let p = &s.chat.past[i];
+                let title = session_title(&p.messages);
+                ui.push_id(i, |ui| {
+                    let size = vec2(ui.available_width(), style::ROW);
+                    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+                        if p.locked {
+                            // Same width as the button, so the rows line up.
+                            ui.allocate_space(vec2(30.0, 30.0));
+                        } else if v.deleting == Some(i) {
+                            if ui.button(RichText::new("Delete").color(ui.visuals().error_fg_color)).clicked() {
+                                out.push(Action::DeleteSession(i));
+                                v.deleting = None;
+                            }
+                        } else if style::icon_button(ui, icon::TRASH, "Delete this session").clicked() {
+                            v.deleting = Some(i);
+                        }
+                        let symbol = if p.locked { icon::LOCK_SIMPLE } else { icon::CHAT_CIRCLE };
+                        if style::row(ui, t, symbol, &title, &ago(s.now, p.updated), false).clicked() {
+                            out.push(Action::OpenSession(i));
+                            ui.close();
+                        }
+                    });
+                });
+            }
+        });
+    });
+}
+
+fn ago(now: u64, then: u64) -> String {
+    if then == 0 {
+        return String::new();
+    }
+    let minutes = now.saturating_sub(then) / 60;
+    match minutes {
+        0 => "Just now".into(),
+        1..60 => format!("{minutes} min ago"),
+        60..1440 => format!("{} h ago", minutes / 60),
+        1440..2880 => "1 day ago".into(),
+        _ => format!("{} days ago", minutes / 1440),
+    }
 }
 
 fn welcome(ui: &mut Ui, s: &State, t: &Theme, out: &mut Out) {
@@ -167,6 +241,7 @@ fn compose(ui: &mut Ui, s: &State, v: &mut View, t: &Theme, out: &mut Out) {
         let mut draft = s.chat.draft.clone();
         let hint = match (&s.book, s.chat.messages.is_empty()) {
             (None, _) => "Ask anything",
+            _ if s.chat.locked => "This session is locked. Asking starts a new one",
             (Some(_), true) => "Ask about this page",
             (Some(_), false) => "Ask a follow-up",
         };
