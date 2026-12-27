@@ -8,15 +8,15 @@ mod measure;
 
 use gpui_kit::{
     component::{
-        Disableable, Selectable, Sizable, Size as Scale,
-        button::Button,
+        Disableable,
+        button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
         popover::Popover,
     },
     prelude::*,
     *,
 };
-use promto_kit::{ActivePalette, EmptyState, Loader, Motion, Row, card, chip, icon, icon_button, primary};
+use promto_kit::{ActivePalette, EmptyState, Loader, Motion, Row, card, icon_button, primary};
 
 use crate::{
     brief::{Chapter, Drawn, Progress, Scope},
@@ -69,7 +69,7 @@ pub struct RoadmapView {
     shown: Option<usize>,
     job: Option<Job>,
     trouble: Option<SharedString>,
-    chapters_open: bool,
+    picking: bool,
     saved_open: bool,
     _subscriptions: [Subscription; 2],
 }
@@ -99,7 +99,7 @@ impl RoadmapView {
             shown: None,
             job: None,
             trouble: None,
-            chapters_open: false,
+            picking: false,
             saved_open: false,
             _subscriptions: subscriptions,
         }
@@ -233,40 +233,56 @@ impl RoadmapView {
         cx.notify();
     }
 
-    fn chapter_menu(&self, cx: &Context<Self>) -> impl IntoElement {
-        let name = self.chapters.get(self.chapter).map_or(String::new(), |c| shorten(&c.title, 34));
+    /// The one choice there is: what to draw.
+    fn picker(&self, cx: &Context<Self>) -> impl IntoElement {
+        let name = match self.mode {
+            Mode::Book => "Whole book".to_owned(),
+            Mode::Chapter => self.chapters.get(self.chapter).map_or(String::new(), |c| shorten(&c.title, 44)),
+            Mode::Ask => "Ask".to_owned(),
+        };
         let this = cx.entity();
-        Popover::new("roadmap-chapters")
+        Popover::new("roadmap-picker")
             .anchor(Anchor::TopLeft)
-            .open(self.chapters_open)
+            .open(self.picking)
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                this.chapters_open = *open;
+                this.picking = *open;
                 cx.notify();
             }))
-            .trigger(Button::new("roadmap-chapter").outline().small().label(name).dropdown_caret(true))
+            .trigger(Button::new("roadmap-scope").ghost().label(name).dropdown_caret(true))
             .content(move |_, _, cx| {
                 let view = this.read(cx);
-                let rows = view.chapters.iter().enumerate().map(|(i, c)| {
+                let row = |id: ElementId, title: String, mode: Mode, chapter: usize| {
                     let this = this.clone();
-                    Row::new(("roadmap-chapter", i), c.title.clone())
+                    let on = view.mode == mode && (mode != Mode::Chapter || view.chapter == chapter);
+                    Row::new(id, title).selected(on).on_click(move |_, window, cx| {
+                        this.update(cx, |this, cx| {
+                            (this.chapter, this.picking) = (chapter, false);
+                            this.choose(mode, window, cx);
+                        });
+                    })
+                };
+                let whole = row("roadmap-book".into(), "Whole book".into(), Mode::Book, view.chapter);
+                let ask = row("roadmap-ask".into(), "Ask for something".into(), Mode::Ask, view.chapter);
+                let chapters = view.chapters.iter().enumerate().map(|(i, c)| {
+                    row(("roadmap-chapter", i).into(), c.title.clone(), Mode::Chapter, i)
                         .indent(px(14.0) * c.depth as f32)
                         .note(format!("{}", c.pages.start + 1))
-                        .selected(i == view.chapter)
-                        .on_click(move |_, _, cx| {
-                            this.update(cx, |this, cx| {
-                                (this.chapter, this.chapters_open) = (i, false);
-                                cx.notify();
-                            });
-                        })
                 });
-                list("roadmap-chapter-list", rows.collect())
+                let chapters: Vec<_> = chapters.collect();
+                let line = div().my_2().mx_2().h(px(1.0)).bg(cx.palette().border);
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(whole)
+                    .child(ask)
+                    .when(!chapters.is_empty(), |s| s.child(line).child(list("roadmap-chapter-list", chapters)))
             })
     }
 
     fn saved_menu(&self, cx: &Context<Self>) -> impl IntoElement {
         let this = cx.entity();
         Popover::new("roadmap-saved")
-            .anchor(Anchor::TopRight)
+            .anchor(Anchor::BottomRight)
             .open(self.saved_open)
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 this.saved_open = *open;
@@ -291,63 +307,54 @@ impl RoadmapView {
             })
     }
 
+    /// What to draw on the left, and the button that does it on the right.
     fn bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let p = cx.palette();
+        let asking = self.mode == Mode::Ask;
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_3()
+            .h(px(52.0))
+            .pl_2()
+            .pr_4()
+            .border_b_1()
+            .border_color(p.border)
+            .child(div().flex_none().child(self.picker(cx)))
+            .child(div().flex_1().min_w_0().when(asking, |s| {
+                s.child(Input::new(&self.question).appearance(false).aria_label("What to draw"))
+            }))
+            .child(if self.job.is_some() {
+                Button::new("roadmap-stop")
+                    .ghost()
+                    .label("Stop")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(RoadmapEvent::Stop)))
+            } else {
+                primary("roadmap-generate", "Generate")
+                    .disabled(self.scope(cx).is_none())
+                    .on_click(cx.listener(|this, _, _, cx| this.generate(cx)))
+            })
+    }
+
+    /// For the map on screen, so they lie on it and go when it goes.
+    fn tools(&self, cx: &Context<Self>) -> impl IntoElement {
         let working = self.job.is_some();
-        let has_map = !self.canvas.read(cx).is_empty();
-        let modes = [
-            (Mode::Book, "Whole book", "book-open"),
-            (Mode::Chapter, "Chapter", "bookmark"),
-            (Mode::Ask, "Ask", "message-circle"),
-        ];
         let canvas = |f: fn(&mut Canvas, &mut Context<Canvas>)| {
             let canvas = self.canvas.clone();
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| canvas.update(cx, f)
         };
         let source = self.shown.and_then(|i| self.saved.get(i)).map(|s| s.mermaid.clone()).filter(|_| !working);
-        div()
+        card(cx)
+            .occlude()
             .flex()
             .flex_none()
-            .flex_wrap()
             .items_center()
             .gap_1()
-            .min_h(px(44.0))
-            .px_2()
-            .py_1()
-            .bg(p.panel)
-            .border_b_1()
-            .border_color(p.border)
-            .children(modes.into_iter().filter(|(m, ..)| *m != Mode::Chapter || !self.chapters.is_empty()).map(
-                |(mode, label, symbol)| {
-                    chip(label, label)
-                        .icon(icon(symbol))
-                        .selected(self.mode == mode)
-                        .on_click(cx.listener(move |this, _, window, cx| this.choose(mode, window, cx)))
-                },
-            ))
-            .child(div().w_1())
-            .when(self.mode == Mode::Chapter, |s| s.child(self.chapter_menu(cx)))
-            .child(div().flex_1().min_w(px(if self.mode == Mode::Ask { 180.0 } else { 0.0 })).when(
-                self.mode == Mode::Ask,
-                |s| s.child(Input::new(&self.question).with_size(Scale::Small).aria_label("What to draw")),
-            ))
-            .child(if working {
-                chip("roadmap-stop", "Stop")
-                    .icon(icon("square"))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(RoadmapEvent::Stop)))
-            } else {
-                primary("roadmap-generate", "Generate")
-                    .small()
-                    .icon(icon("wand-sparkles"))
-                    .disabled(self.scope(cx).is_none())
-                    .on_click(cx.listener(|this, _, _, cx| this.generate(cx)))
-            })
-            .when(has_map, |s| {
-                s.child(div().w_1())
-                    .child(icon_button("roadmap-out", "minus", "Smaller").on_click(canvas(|c, cx| c.zoom_by(0.8, cx))))
-                    .child(icon_button("roadmap-in", "plus", "Larger").on_click(canvas(|c, cx| c.zoom_by(1.25, cx))))
-                    .child(icon_button("roadmap-fit", "scan", "See all of it").on_click(canvas(Canvas::fit)))
-            })
+            .p_1()
+            .child(icon_button("roadmap-out", "minus", "Smaller").on_click(canvas(|c, cx| c.zoom_by(0.8, cx))))
+            .child(icon_button("roadmap-in", "plus", "Larger").on_click(canvas(|c, cx| c.zoom_by(1.25, cx))))
+            .child(icon_button("roadmap-fit", "scan", "See all of it").on_click(canvas(Canvas::fit)))
             .when_some(source, |s, source| {
                 s.child(icon_button("roadmap-copy", "copy", "Copy as Mermaid").on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(source.clone()));
@@ -379,11 +386,20 @@ impl RoadmapView {
             (_, _, Some(s)) => (SharedString::from(format!("{} · {}", shorten(&s.title, 60), s.note)), p.muted),
             _ => return None,
         };
-        let line = card(cx).id("roadmap-status").test_support().role(Role::Status).aria_label(text.clone());
         Some(
-            div().absolute().bottom_2().left_2().right_2().flex().child(
-                line.max_w_full().px_2().py_1().text_size(p.small()).text_color(color).child(text),
-            ),
+            div()
+                .id("roadmap-status")
+                .test_support()
+                .role(Role::Status)
+                .aria_label(text.clone())
+                .min_w_0()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .bg(p.bg.opacity(0.85))
+                .text_size(p.small())
+                .text_color(color)
+                .child(text),
         )
     }
 }
@@ -412,7 +428,19 @@ impl Render for RoadmapView {
                         s.child(self.canvas.clone())
                     }
                 })
-                .children(self.status(cx)),
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_3()
+                        .left_3()
+                        .right_3()
+                        .flex()
+                        .items_end()
+                        .justify_between()
+                        .gap_3()
+                        .child(div().min_w_0().children(self.status(cx)))
+                        .when(!empty, |s| s.child(self.tools(cx))),
+                ),
         )
     }
 }

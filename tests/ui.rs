@@ -634,7 +634,9 @@ fn a_roadmap_from_the_button_to_the_page() {
 
         // In the reader's own words.
         ui.press("ctrl-m");
-        ui.click("Ask");
+        ui.click("Whole book");
+        ui.shot(&format!("roadmap-picker-{theme}"));
+        ui.click("Ask for something");
         ui.type_in("only the neap tides");
         ui.shot(&format!("roadmap-ask-{theme}"));
         ui.press("enter");
@@ -659,7 +661,9 @@ fn a_roadmap_can_be_stopped_or_fail() {
     });
     ui.open("tides.epub");
     ui.press("ctrl-m");
-    ui.click("Chapter");
+    ui.click("Whole book");
+    ui.shot("roadmap-picker");
+    ui.click("The Tidal Clock");
     ui.shot("roadmap-chapter");
     ui.click("Generate");
     ui.until("what went wrong", |ui| {
