@@ -1,4 +1,5 @@
-//! The tables that drive the app: providers, assists, themes, light, keys.
+//! The tables that drive the app: providers, assists, themes, light,
+//! keys, menus.
 //!
 //! Each ships as TOML inside the binary. A file of the same name in the user's
 //! config folder is laid over it: rows with a known `id` change that row, rows
@@ -6,22 +7,9 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
-use eframe::egui::Color32;
-use serde::{Deserialize, Deserializer, de::DeserializeOwned};
+use serde::{Deserialize, de::DeserializeOwned};
 
-use crate::action::Cmd;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Hex(pub Color32);
-
-impl<'de> Deserialize<'de> for Hex {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(d)?;
-        Color32::from_hex(&s)
-            .map(Hex)
-            .map_err(|_| serde::de::Error::custom(format!("{s} is not a #rrggbb colour")))
-    }
-}
+use crate::{action::Cmd, color::Rgb};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -42,6 +30,12 @@ pub struct Provider {
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
+    /// Sent as `_meta` when an agent session opens.
+    #[serde(default)]
+    pub session_meta: Option<serde_json::Value>,
+    /// Tools an agent may use. Any other tool call ends the answer.
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
     #[serde(default)]
     pub base_url: String,
     #[serde(default)]
@@ -59,6 +53,10 @@ pub struct Provider {
     pub context_chars: usize,
     #[serde(default)]
     pub setup: String,
+}
+
+fn default_danger() -> Rgb {
+    Rgb(0xe0, 0x55, 0x4a)
 }
 
 fn default_context() -> usize {
@@ -106,16 +104,59 @@ pub struct Theme {
     pub id: String,
     pub name: String,
     pub dark: bool,
-    pub bg: Hex,
-    pub panel: Hex,
-    pub raised: Hex,
-    pub border: Hex,
-    pub text: Hex,
-    pub muted: Hex,
-    pub accent: Hex,
-    pub paper: Hex,
-    pub ink: Hex,
+    pub bg: Rgb,
+    pub panel: Rgb,
+    pub raised: Rgb,
+    pub border: Rgb,
+    pub text: Rgb,
+    pub muted: Rgb,
+    pub accent: Rgb,
+    #[serde(default = "default_danger")]
+    pub danger: Rgb,
+    pub paper: Rgb,
+    pub ink: Rgb,
 }
+
+impl Theme {
+    /// The same theme drawn on another background. Text that would be lost on
+    /// it is replaced; the page keeps its own paper and ink.
+    pub fn over(&self, bg: Rgb) -> Self {
+        let mut t = Self { bg, ..self.clone() };
+        if t.text.contrast(bg) < 4.5 {
+            t.text = bg.readable();
+        }
+        if t.muted.contrast(bg) < 4.5 {
+            t.muted = t.text.mix(bg, 0.25);
+        }
+        t.raised = bg.mix(t.text, 0.08);
+        t.border = bg.mix(t.text, 0.18);
+        t
+    }
+
+    /// Warmth and dimming worked into the colours of the app but not the page.
+    pub fn veiled(&self, warmth: f32, dim: f32) -> Self {
+        let veil = |c: Rgb| c.mix(AMBER, warmth * self.amber()).mix(Rgb(0, 0, 0), dim);
+        Self {
+            bg: veil(self.bg),
+            panel: veil(self.panel),
+            raised: veil(self.raised),
+            border: veil(self.border),
+            text: veil(self.text),
+            muted: veil(self.muted),
+            accent: veil(self.accent),
+            danger: veil(self.danger),
+            ..self.clone()
+        }
+    }
+
+    /// Amber takes out blue. On dark pages it would add light, so go easy.
+    pub fn amber(&self) -> f32 {
+        if self.dark { 0.05 } else { 0.16 }
+    }
+}
+
+/// The colour of warmth.
+pub const AMBER: Rgb = Rgb(255, 140, 20);
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct LightLevel {
@@ -146,6 +187,14 @@ struct Rows<T> {
     row: Vec<T>,
 }
 
+/// One menu in the menu bar. See `menus.toml` for what an item may say.
+#[derive(Clone, Debug, Deserialize)]
+pub struct MenuRow {
+    pub id: String,
+    pub label: String,
+    pub items: Vec<String>,
+}
+
 #[derive(Deserialize)]
 struct Keys {
     keys: BTreeMap<String, Cmd>,
@@ -158,6 +207,7 @@ pub struct Tables {
     pub themes: Vec<Theme>,
     pub light: LightTable,
     pub keys: BTreeMap<String, Cmd>,
+    pub menus: Vec<MenuRow>,
 }
 
 impl Tables {
@@ -189,12 +239,14 @@ impl Tables {
         let themes: Rows<Theme> = table!("themes");
         let light: LightTable = table!("light");
         let keys: Keys = table!("keys");
+        let menus: Rows<MenuRow> = table!("menus");
         let tables = Self {
             providers: providers.row,
             assists,
             themes: themes.row,
             light,
             keys: keys.keys,
+            menus: menus.row,
         };
         (tables, problems)
     }

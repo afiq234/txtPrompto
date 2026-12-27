@@ -117,6 +117,12 @@ impl Agent {
             .map_err(|_| self.last_words("The assistant stopped unexpectedly"))
     }
 
+    /// End it now, without the grace period `drop` gives.
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
     pub fn close_stdin(&mut self) {
         self.stdin = None;
     }
@@ -227,7 +233,6 @@ impl Drop for Agent {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.kill();
     }
 }

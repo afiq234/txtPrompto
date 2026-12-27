@@ -1,94 +1,208 @@
 //! The real interface, driven by pointer and keyboard without a window.
 //! Set TXTPROMTO_SHOTS to a folder to keep a picture of each step.
 
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
-use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2, vec2};
-use egui_kittest::{Harness, kittest::Queryable};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext, Bounds, Entity, HeadlessAppContext, MouseButton, Pixels, Point, Window,
+    WindowBounds, WindowOptions, assets::AllAssets, point, px, size,
+    test::{TestEventExt, TestQueryExt, TestWindowExt},
+};
 use txtpromto::{
-    action::{Action, Cmd},
+    action::{Action, Cmd, Preference},
     ai::{AiEvent, Status},
-    app::App,
+    app,
+    color::Rgb,
     data::Tables,
-    state::{Face, Settings},
+    state::{Dialog, Face, Loading, Mode, Settings, State},
+    ui::{model::AppModel, shell::Shell, style},
 };
 
-type H = Harness<'static, App>;
+struct Ui {
+    cx: HeadlessAppContext,
+    window: AnyWindowHandle,
+    model: Entity<AppModel>,
+    shell: Entity<Shell>,
+}
 
-fn start(theme: &str, change: impl FnOnce(&mut Settings, &mut Tables)) -> H {
-    let mut settings = Settings { theme: theme.into(), auto_light: false, ..Default::default() };
+fn start(theme: &str, change: impl FnOnce(&mut Settings, &mut Tables)) -> Ui {
+    start_sized(theme, 1280.0, 800.0, change)
+}
+
+fn start_sized(theme: &str, w: f32, h: f32, change: impl FnOnce(&mut Settings, &mut Tables)) -> Ui {
     let mut tables = Tables::builtin();
+    let dark = tables.theme(theme).dark;
+    let mut settings = Settings { mode: if dark { Mode::Dark } else { Mode::Light }, ..Default::default() };
+    *(if dark { &mut settings.dark_theme } else { &mut settings.light_theme }) = theme.into();
     change(&mut settings, &mut tables);
-    Harness::builder()
-        .with_size(vec2(1280.0, 800.0))
-        .with_max_steps(200)
-        .allow_missing_glyphs()
-        .build_eframe(move |cc| App::with(&cc.egui_ctx, tables, settings, None))
+
+    let mut cx = HeadlessAppContext::with_platform(
+        gpui_kit::platform::current_platform(true).text_system(),
+        Arc::new(AllAssets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    // The book engine answers from a thread of its own.
+    cx.allow_parking();
+    cx.update(app::init);
+    let model = cx.update(|cx| app::model(tables, settings, None, false, cx));
+    let made = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (inside, slot) = (model.clone(), made.clone());
+    let opening = cx.update(|cx| {
+        let bounds = Bounds { origin: Point::default(), size: size(px(w), px(h)) };
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            focus: false,
+            show: false,
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            let shell = cx.new(|cx| Shell::new(inside, window, cx));
+            *slot.borrow_mut() = Some(shell.clone());
+            shell
+        })
+    });
+    cx.run_until_parked();
+    let window = cx.update(|cx| cx.windows()[0]);
+    drop(opening);
+    let shell = made.borrow_mut().take().expect("the window opened");
+    let mut ui = Ui { cx, window, model, shell };
+    ui.settle();
+    ui
 }
 
-/// Run frames until something is true, as the threads behind it need time.
-fn until(h: &mut H, what: &str, ok: impl Fn(&App) -> bool) {
-    for _ in 0..400 {
-        h.step();
-        if ok(h.state()) {
-            return;
+impl Ui {
+    fn with<R>(&mut self, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        let out = self.cx.update_window(self.window, |_, window, cx| f(window, cx)).unwrap();
+        self.cx.run_until_parked();
+        out
+    }
+
+    fn act(&mut self, action: Action) {
+        let model = self.model.clone();
+        self.with(|_, cx| model.update(cx, |m, cx| m.dispatch(action, cx)));
+        self.settle();
+    }
+
+    fn read<R>(&mut self, f: impl FnOnce(&State) -> R) -> R {
+        let model = self.model.clone();
+        self.cx.update(|cx| f(&model.read(cx).state))
+    }
+
+    fn frame(&mut self) {
+        let model = self.model.clone();
+        self.with(|window, cx| {
+            model.update(cx, AppModel::pump);
+            window.render_frame(cx);
+        });
+        self.cx.advance_clock(Duration::from_millis(20));
+        self.cx.run_until_parked();
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..12 {
+            self.frame();
+            std::thread::sleep(Duration::from_millis(4));
         }
-        std::thread::sleep(Duration::from_millis(10));
     }
-    panic!("waited too long for: {what}");
-}
 
-fn open(h: &mut H, name: &str) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name);
-    h.state_mut().dispatch(Action::OpenPath(path));
-    until(h, name, |a| a.state.book.as_ref().is_some_and(|b| b.texts.iter().all(Option::is_some)));
-    settle(h);
-}
+    /// Draw until something is true, as the threads behind it need time.
+    fn until(&mut self, what: &str, ok: impl Fn(&mut Self) -> bool) {
+        for _ in 0..600 {
+            self.frame();
+            if ok(self) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        panic!("waited too long for: {what}");
+    }
 
-fn settle(h: &mut H) {
-    for _ in 0..25 {
-        h.step();
-        std::thread::sleep(Duration::from_millis(8));
+    fn open(&mut self, name: &str) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name);
+        self.act(Action::OpenPath(path));
+        self.until(name, |ui| {
+            ui.read(|s| s.book.as_ref().is_some_and(|b| b.texts.iter().all(Option::is_some)))
+        });
+        if self.read(|s| s.book.as_ref().is_some_and(|b| !b.is_flowing())) {
+            self.until("a page picture", |ui| {
+                let shell = ui.shell.clone();
+                ui.cx.update(|cx| shell.read(cx).reader.read(cx).picture_count() > 0)
+            });
+        }
+        self.settle();
+    }
+
+    fn shot(&mut self, name: &str) -> image::RgbaImage {
+        self.frame();
+        let picture = self.cx.capture_screenshot(self.window).expect("renders");
+        if let Ok(dir) = std::env::var("TXTPROMTO_SHOTS") {
+            picture.save(Path::new(&dir).join(format!("{name}.png"))).unwrap();
+        }
+        picture
+    }
+
+    fn press(&mut self, keys: &str) {
+        self.with(|window, cx| window.press(keys, cx));
+        self.settle();
+    }
+
+    fn type_in(&mut self, text: &str) {
+        self.with(|window, cx| window.input(text, cx));
+        self.settle();
+    }
+
+    fn click_at(&mut self, at: Point<Pixels>) {
+        self.with(|window, cx| {
+            window.pointer_move(at, None, cx);
+            window.pointer_down(at, MouseButton::Left, cx);
+            window.pointer_up(at, MouseButton::Left, cx);
+        });
+        self.settle();
+    }
+
+    fn click(&mut self, label: &str) {
+        let at = self.with(|window, _| {
+            let all = window.find_all_by_label(label);
+            all.last().unwrap_or_else(|| panic!("nothing is called {label:?}")).bounds().center()
+        });
+        self.click_at(at);
+    }
+
+    fn shows(&mut self, label: &str) -> bool {
+        self.with(|window, _| !window.find_all_by_label(label).is_empty())
+    }
+
+    fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+        self.with(|window, cx| {
+            window.pointer_move(from, None, cx);
+            window.pointer_down(from, MouseButton::Left, cx);
+            for i in 1..=6 {
+                let at = from + (to - from) * (i as f32 / 6.0);
+                window.pointer_move(at, Some(MouseButton::Left), cx);
+            }
+            window.pointer_up(to, MouseButton::Left, cx);
+        });
+        self.settle();
+    }
+
+    fn selected(&mut self) -> String {
+        self.read(|s| s.book.as_ref().and_then(|b| b.selected_text()).unwrap_or_default())
     }
 }
 
-fn shot(h: &mut H, name: &str) {
-    if let Ok(dir) = std::env::var("TXTPROMTO_SHOTS") {
-        h.render().expect("renders").save(Path::new(&dir).join(format!("{name}.png"))).unwrap();
-    }
+fn pixel(img: &image::RgbaImage, x: f32, y: f32) -> Rgb {
+    let p = img.get_pixel((x * img.width() as f32) as u32, (y * img.height() as f32) as u32);
+    Rgb(p[0], p[1], p[2])
 }
 
-fn button(h: &H, pos: Pos2, pressed: bool) {
-    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-}
-
-fn drag(h: &mut H, from: Pos2, to: Pos2) {
-    h.event(Event::PointerMoved(from));
-    h.step();
-    button(h, from, true);
-    h.step();
-    for i in 1..=6 {
-        h.event(Event::PointerMoved(from + (to - from) * (i as f32 / 6.0)));
-        h.step();
-    }
-    button(h, to, false);
-    h.step();
-    settle(h);
-}
-
-fn click(h: &mut H, label: &str) {
-    h.get_by_label_contains(label).click();
-    settle(h);
-}
-
-fn selected(h: &H) -> String {
-    h.state().state.book.as_ref().unwrap().selected_text().unwrap_or_default()
+fn near(a: Rgb, b: Rgb) -> bool {
+    a.channels().iter().zip(b.channels()).all(|(a, b)| a.abs_diff(b) <= 3)
 }
 
 #[test]
-fn home_screen() {
+fn home_screen_and_loading() {
     for theme in ["midnight", "daylight"] {
-        let mut h = start(theme, |s, _| {
+        let mut ui = start(theme, |s, _| {
             s.recent = vec![txtpromto::state::Recent {
                 path: "/books/tides.pdf".into(),
                 title: "The Rust Programming Language".into(),
@@ -96,165 +210,348 @@ fn home_screen() {
                 pages: 552,
             }];
         });
-        settle(&mut h);
-        h.get_by_label_contains("Open a file");
-        shot(&mut h, &format!("home-{theme}"));
+        assert!(ui.shows("Open a file") && ui.shows("The Rust Programming Language"));
+        ui.shot(&format!("home-{theme}"));
+
+        // Nothing answers for this path, so it stays loading.
+        let model = ui.model.clone();
+        ui.cx.update(|cx| model.update(cx, |m, cx| {
+            m.state.loading = Some("/books/A Very Long Book.pdf".into());
+            cx.notify();
+        }));
+        ui.settle();
+        assert!(ui.shows("Opening A Very Long Book.pdf"));
+        let first = ui.shot(&format!("loading-{theme}"));
+        std::thread::sleep(Duration::from_millis(400));
+        ui.cx.advance_clock(Duration::from_millis(400));
+        assert_ne!(first, ui.shot(&format!("loading-{theme}-later")), "the butterflies move");
+
+        ui.act(Action::Prefer(Preference::Loading(Loading::Still)));
+        let first = ui.shot("loading-still");
+        std::thread::sleep(Duration::from_millis(100));
+        ui.cx.advance_clock(Duration::from_millis(400));
+        assert_eq!(first, ui.shot("loading-still"), "still means still");
     }
 }
 
 #[test]
 fn select_by_dragging_then_explain() {
-    let mut h = start("dusk", |_, _| {});
-    open(&mut h, "tides.pdf");
-    shot(&mut h, "pdf-dusk");
-    let b = h.state().state.book.as_ref().unwrap();
-    let scale = b.scale;
+    let mut ui = start("dusk", |_, t| {
+        // Point the assistant at nothing, so the test never uses a real account.
+        t.providers[0].command = "no-such-program".into();
+    });
+    ui.open("tides.pdf");
+    ui.shot("pdf-dusk");
+    let (scale, text) = ui.read(|s| {
+        let b = s.book.as_ref().unwrap();
+        (b.scale, b.texts[0].as_ref().unwrap().clone())
+    });
     assert!(scale > 1.0, "the page fills the width: {scale}");
 
     // Find "tidal" from where the engine says it is, as a reader would by eye.
-    let text = b.texts[0].as_ref().unwrap().clone();
     let from = txtpromto::doc::find(&text.chars, "tidal clock does")[0].start;
     let to = txtpromto::doc::find(&text.chars, "swing")[0].end - 1;
-    let page_left = (h.ctx.content_rect().width() - panel_width(&h) - b.info.sizes[0][0] * scale) / 2.0;
-    let at = |i: usize, right: bool| {
-        let z = text.boxes[i];
-        pos2(page_left + if right { z[2] } else { z[0] } * scale, 46.0 + 14.0 + (z[1] + z[3]) / 2.0 * scale)
-    };
-    let (a, z) = (at(from, false) + vec2(1.0, 0.0), at(to, true) - vec2(1.0, 0.0));
-    drag(&mut h, a, z);
-    assert_eq!(selected(&h), "tidal clock does not count hours. It counts the slow swing");
-    shot(&mut h, "pdf-selected");
+    let shell = ui.shell.clone();
+    let (a, z) = ui.cx.update(|cx| {
+        let reader = shell.read(cx).reader.read(cx);
+        let at = |i: usize| reader.place_of(0, text.boxes[i]).unwrap();
+        let (a, z) = (at(from), at(to));
+        (point(a.left() + px(1.0), a.center().y), point(z.right() - px(1.0), z.center().y))
+    });
+    ui.drag(a, z);
+    assert_eq!(ui.selected(), "tidal clock does not count hours. It counts the slow swing");
+    ui.shot("pdf-selected");
 
-    // Point the assistant at nothing, so the test never uses a real account.
-    h.state_mut().state.tables.providers[0].command = "no-such-program".into();
-    h.get_all_by_label_contains("  Explain").last().unwrap().click();
-    settle(&mut h);
-    until(&mut h, "an error", |a| a.state.chat.messages.get(1).is_some_and(|m| !m.error.is_empty()));
-    assert!(h.state().state.chat.messages[1].error.contains("not installed"));
-    shot(&mut h, "pdf-error");
-}
+    ui.click("Explain");
+    ui.until("an error", |ui| ui.read(|s| s.chat.messages.get(1).is_some_and(|m| !m.error.is_empty())));
+    assert!(ui.read(|s| s.chat.messages[1].error.contains("not installed")));
+    ui.shot("pdf-error");
 
-fn panel_width(h: &H) -> f32 {
-    let r = h.get_by_label("Hide the assistant (Ctrl+J)").rect();
-    let left = h.get_by_label("Assistant").rect().left();
-    r.right() - left + 24.0
+    // A click elsewhere on the page lets go of it.
+    ui.click_at(point(a.x, a.y + px(260.0)));
+    assert_eq!(ui.selected(), "");
 }
 
 #[test]
 fn a_conversation_reads_well() {
-    let answer = "The **second bulge** is on the far side of the Earth.\n\nThe moon pulls hardest on the water nearest to it, less on the Earth itself, and least on the water behind. So the far ocean is *left behind*.\n\n1. Near water moves most\n2. The Earth moves a little\n3. Far water moves least\n\n| Tide | Cause |\n|---|---|\n| Spring | Sun and moon in line |\n| Neap | At right angles |\n\n`force ∝ 1/d³`";
+    let answer = "The **second bulge** is on the far side of the Earth.\n\nThe moon pulls hardest on the water nearest to it, less on the Earth itself, and least on the water behind. So the far ocean is *left behind*.\n\n1. Near water moves most\n2. The Earth moves a little\n3. Far water moves least\n\n| Tide | Cause |\n|---|---|\n| Spring | Sun and moon in line |\n| Neap | At right angles |\n\n`force ∝ 1/d³` ![spy](https://example.com/x.png)";
     for theme in ["midnight", "paper", "daylight"] {
-        let mut h = start(theme, |s, t| {
+        let mut ui = start(theme, |s, t| {
             s.sidebar_open = true;
             t.providers[0].command = "no-such-program".into();
         });
-        open(&mut h, "tides.pdf");
-        h.state_mut().dispatch(Action::GoTo(2));
-        settle(&mut h);
-        h.state_mut().dispatch(Action::Draft("Why is there a second bulge?".into()));
-        h.state_mut().dispatch(Action::Ask);
-        let job = h.state().state.chat.job.unwrap();
-        h.state_mut().dispatch(Action::Ai(job, AiEvent::Text(answer.into())));
-        h.state_mut().dispatch(Action::Ai(job, AiEvent::Done));
-        settle(&mut h);
-        assert_eq!(h.state().state.book.as_ref().unwrap().page, 2);
-        shot(&mut h, &format!("chat-{theme}"));
+        ui.open("tides.pdf");
+        ui.act(Action::GoTo(2));
+        ui.act(Action::Draft("Why is there a second bulge?".into()));
+        // Straight into the state, so no program is started.
+        let model = ui.model.clone();
+        ui.cx.update(|cx| {
+            model.update(cx, |m, cx| {
+                let _ = txtpromto::update::update(&mut m.state, Action::Ask);
+                cx.notify();
+            })
+        });
+        ui.settle();
+        ui.shot(&format!("asking-{theme}"));
+        let job = ui.read(|s| s.chat.job.unwrap());
+        ui.act(Action::Ai(job, AiEvent::Text(answer.into())));
+        ui.act(Action::Ai(job, AiEvent::Done));
+        assert_eq!(ui.read(|s| s.book.as_ref().unwrap().page), 2);
+        assert!(ui.shows("Copy answer"));
+        ui.shot(&format!("chat-{theme}"));
     }
 }
 
 #[test]
 fn panels_hide_widen_and_come_back() {
-    let mut h = start("dusk", |_, _| {});
-    open(&mut h, "tides.pdf");
-    for (i, (cmd, open, wide)) in
-        [(Cmd::WidenAssistant, true, true), (Cmd::ToggleAssistant, false, true), (Cmd::ToggleAssistant, true, true), (Cmd::WidenAssistant, true, false)]
-            .into_iter()
-            .enumerate()
+    let mut ui = start("dusk", |_, _| {});
+    ui.open("tides.pdf");
+    for (i, (cmd, open, wide)) in [
+        (Cmd::WidenAssistant, true, true),
+        (Cmd::ToggleAssistant, false, true),
+        (Cmd::ToggleAssistant, true, true),
+        (Cmd::WidenAssistant, true, false),
+    ]
+    .into_iter()
+    .enumerate()
     {
-        h.state_mut().dispatch(Action::Cmd(cmd));
-        settle(&mut h);
-        let s = &h.state().state;
-        assert_eq!((s.settings.assistant_open, s.assistant_wide), (open, wide), "step {i}");
-        shot(&mut h, &format!("panel-{i}"));
+        ui.act(Action::Cmd(cmd));
+        assert_eq!(ui.read(|s| (s.settings.assistant_open, s.assistant_wide)), (open, wide), "step {i}");
     }
-    h.key_press(Key::F11);
-    settle(&mut h);
-    assert!(h.state().state.focus);
-    shot(&mut h, "focus");
-    h.key_press(Key::Escape);
-    settle(&mut h);
-    assert!(!h.state().state.focus);
+    ui.press("f11");
+    assert!(ui.read(|s| s.focus));
+    assert!(!ui.shows("Settings (Ctrl+,)"), "the bars are gone");
+    ui.shot("focus");
+    ui.press("escape");
+    assert!(!ui.read(|s| s.focus));
+}
+
+#[test]
+fn menus_open_run_and_move_along() {
+    let mut ui = start("dusk", |_, _| {});
+    ui.open("tides.pdf");
+    let title = |ui: &mut Ui, name: &str| {
+        ui.with(|w, _| w.find_all_by_label(name).first().unwrap_or_else(|| panic!("no menu {name}")).bounds().center())
+    };
+    for name in ["File", "Edit", "Selection", "View", "Go", "Assistant", "Help"] {
+        title(&mut ui, name);
+    }
+    let file = title(&mut ui, "File");
+    ui.click_at(file);
+    assert!(ui.shows("Open File…") && ui.shows("Close Book"));
+    ui.shot("menu-file");
+
+    // Moving along the bar opens the next one.
+    let view = title(&mut ui, "View");
+    ui.with(|w, cx| w.pointer_move(view, None, cx));
+    ui.settle();
+    assert!(ui.shows("Focus Mode") && !ui.shows("Close Book"));
+    ui.shot("menu-view");
+    ui.press("right");
+    assert!(ui.shows("Last Page"), "the arrow keys move along it too");
+    ui.click("Last Page");
+    assert_eq!(ui.read(|s| s.book.as_ref().unwrap().page), 2);
+    assert!(!ui.shows("First Page"), "the menu closed");
+
+    // Shortcuts work again afterwards.
+    ui.press("home");
+    assert_eq!(ui.read(|s| s.book.as_ref().unwrap().page), 0);
+    ui.press("f10");
+    assert!(ui.shows("Close Book"), "the keyboard can open the menus");
+    ui.press("escape");
+    ui.press("ctrl-a");
+    assert!(ui.selected().starts_with("The Tidal Clock"));
+}
+
+#[test]
+fn the_command_palette_finds_and_runs() {
+    let mut ui = start("daylight", |_, _| {});
+    ui.open("tides.pdf");
+    ui.press("ctrl-shift-p");
+    assert_eq!(ui.read(|s| s.dialog), Some(Dialog::CommandPalette));
+    ui.type_in("clean");
+    ui.shot("palette");
+    ui.press("enter");
+    assert_eq!(ui.read(|s| (s.dialog, s.book.as_ref().unwrap().face)), (None, Face::Text));
+    ui.press("ctrl-shift-p");
+    ui.press("escape");
+    assert_eq!(ui.read(|s| s.dialog), None);
+}
+
+#[test]
+fn settings_from_home_and_from_a_book() {
+    let mut ui = start("daylight", |_, _| {});
+    ui.click("Settings");
+    assert_eq!(ui.read(|s| s.dialog), Some(Dialog::Settings));
+    ui.shot("settings-general");
+    ui.click("Appearance");
+    ui.shot("settings-appearance");
+    ui.click("Accent colour #d6455d");
+    assert_eq!(ui.read(|s| s.settings.accent), Some(Rgb(0xd6, 0x45, 0x5d)));
+    ui.click("Close settings");
+    assert_eq!(ui.read(|s| s.dialog), None);
+
+    ui.open("tides.epub");
+    ui.press("ctrl-,");
+    assert_eq!(ui.read(|s| s.dialog), Some(Dialog::Settings));
+    ui.click("Reading");
+    ui.click("Background colour #cfdcea");
+    assert_eq!(ui.read(|s| s.settings.background), Some(Rgb(0xcf, 0xdc, 0xea)));
+    ui.shot("settings-reading");
+    for page in ["Light", "Assistant", "Shortcuts", "About"] {
+        ui.click(page);
+        ui.shot(&format!("settings-{}", page.to_lowercase()));
+    }
+    ui.press("escape");
+    assert_eq!(ui.read(|s| s.dialog), None);
+}
+
+/// What was asked for: the background changes, and the book does not.
+#[test]
+fn a_background_leaves_the_book_alone() {
+    let mut ui = start("daylight", |s, _| s.assistant_open = false);
+    ui.open("tides.pdf");
+    // Beside the page, and on it.
+    let (beside, on) = ((0.006, 0.6), (0.5, 0.6));
+    let before = ui.shot("background-before");
+    let page = |img: &image::RgbaImage| {
+        let (w, h) = img.dimensions();
+        image::imageops::crop_imm(img, w * 15 / 100, h / 4, w * 70 / 100, h / 2).to_image()
+    };
+    let blue = Rgb(0x3a, 0x5d, 0x86);
+    ui.act(Action::Prefer(Preference::Background(Some(blue))));
+    let after = ui.shot("background-after");
+    assert!(near(pixel(&after, beside.0, beside.1), blue), "{:?}", pixel(&after, beside.0, beside.1));
+    assert_eq!(page(&before), page(&after), "not one pixel of the page changed");
+
+    // In a dark, warm, dimmed app a book that keeps its colours is still white.
+    ui.act(Action::Prefer(Preference::KeepBookColors(true)));
+    ui.act(Action::SetTheme("midnight".into()));
+    ui.act(Action::SetWarmth(1.0));
+    ui.act(Action::SetDim(0.5));
+    ui.until("the page in its own colours", |ui| near(pixel(&ui.shot("background-dark"), on.0, 0.95), Rgb::WHITE));
+    ui.open("tides.epub");
+    ui.shot("background-epub");
+}
+
+#[test]
+fn fonts_are_what_was_asked_for_or_alike() {
+    let mut ui = start("daylight", |_, _| {});
+    let (font, installed) = ui.cx.update(|cx| {
+        (style::font_named("Arial", cx).to_string(), cx.global::<style::Fonts>().installed.clone())
+    });
+    assert!(installed.contains(&font), "{font} is installed");
+    assert!(["Arial", "Liberation Sans", "Arimo", "Helvetica", "Nimbus Sans", "Inter"].contains(&font.as_str()), "{font}");
+    let before = ui.shot("font-arial");
+    ui.act(Action::Prefer(Preference::UiFont("Literata".into())));
+    ui.act(Action::Prefer(Preference::UiFontSize(17.0)));
+    assert_ne!(before, ui.shot("font-literata"));
 }
 
 #[test]
 fn clean_text_search_and_menus() {
-    let mut h = start("paper", |_, _| {});
-    open(&mut h, "tides.pdf");
-    h.key_press_modifiers(Modifiers::COMMAND, Key::T);
-    settle(&mut h);
-    assert_eq!(h.state().state.book.as_ref().unwrap().face, Face::Text);
-    shot(&mut h, "text-face");
-    click(&mut h, "Transcribe");
-    shot(&mut h, "transcribe-menu");
-    h.key_press(Key::Escape);
-    settle(&mut h);
+    let mut ui = start("paper", |_, _| {});
+    ui.open("tides.pdf");
+    ui.press("ctrl-t");
+    assert_eq!(ui.read(|s| s.book.as_ref().unwrap().face), Face::Text);
+    ui.shot("text-face");
+    ui.click("Transcribe");
+    ui.shot("transcribe-menu");
+    ui.press("escape");
 
-    h.key_press_modifiers(Modifiers::COMMAND, Key::F);
-    settle(&mut h);
-    h.event(Event::Text("tide".into()));
-    settle(&mut h);
-    assert!(h.state().state.hits.len() == 5, "{}", h.state().state.hits.len());
-    shot(&mut h, "search");
-    // Letters typed in the box must not turn pages or trigger shortcuts.
-    h.key_press(Key::End);
-    settle(&mut h);
-    assert_eq!(h.state().state.book.as_ref().unwrap().page, 0);
-    click(&mut h, "Light and look");
-    shot(&mut h, "light-menu");
+    ui.press("ctrl-f");
+    ui.type_in("tide");
+    assert_eq!(ui.read(|s| s.hits.len()), 5);
+    ui.shot("search");
+    // Keys pressed in the box must not turn pages or trigger shortcuts.
+    ui.press("end");
+    assert_eq!(ui.read(|s| s.book.as_ref().unwrap().page), 0);
+    ui.click("Light and look");
+    ui.shot("look");
+    ui.click("Midnight");
+    assert_eq!(ui.read(|s| s.settings.theme.clone()), "midnight");
+}
+
+#[test]
+fn go_to_a_page_by_number() {
+    let mut ui = start("dusk", |_, _| {});
+    ui.open("tides.pdf");
+    ui.press("ctrl-g");
+    ui.type_in("3");
+    ui.press("enter");
+    assert_eq!(ui.read(|s| s.book.as_ref().unwrap().page), 2);
+    ui.press("left");
+    assert_eq!(ui.read(|s| s.book.as_ref().unwrap().page), 1, "the page has the keys again");
 }
 
 #[test]
 fn model_picker() {
-    let mut h = start("midnight", |_, _| {});
-    open(&mut h, "tides.pdf");
+    let mut ui = start("midnight", |_, t| {
+        for p in &mut t.providers {
+            p.command = "no-such-program".into();
+        }
+    });
+    ui.open("tides.pdf");
+    ui.click("Claude");
+    ui.settle();
+    std::thread::sleep(Duration::from_millis(300));
+    ui.settle();
     for p in ["claude", "codex", "ollama"] {
         let ready = p != "codex";
         let detail = "codex is not installed. Install Codex (npm i -g @openai/codex), then run: codex login".into();
         let models = if ready { vec!["one".to_owned(), "two".to_owned()] } else { vec![] };
-        h.state_mut().dispatch(Action::ProviderStatus(p.into(), Status { ready, detail, models }));
+        ui.act(Action::ProviderStatus(p.into(), Status { ready, detail, models }));
     }
-    settle(&mut h);
-    click(&mut h, "Claude  ");
-    shot(&mut h, "models");
-    click(&mut h, "GPT (Codex)");
-    assert_eq!(h.state().state.settings.provider, "codex");
-    shot(&mut h, "models-setup");
+    ui.shot("models");
+    ui.click("GPT (Codex)");
+    assert_eq!(ui.read(|s| s.settings.provider.clone()), "codex");
+    ui.shot("models-setup");
+}
+
+#[test]
+fn typing_and_sending_a_question() {
+    let mut ui = start("dusk", |_, t| t.providers[0].command = "no-such-program".into());
+    ui.open("tides.pdf");
+    ui.press("ctrl-l");
+    ui.type_in("What is a neap tide?");
+    assert_eq!(ui.read(|s| s.chat.draft.clone()), "What is a neap tide?");
+    ui.press("enter");
+    assert_eq!(ui.read(|s| (s.chat.draft.clone(), s.chat.messages.len())), (String::new(), 2));
+    ui.shot("sent");
 }
 
 #[test]
 fn epub_and_scan() {
-    let mut h = start("dusk", |_, _| {});
-    open(&mut h, "tides.epub");
-    settle(&mut h);
-    let left = h.ctx.content_rect().left() + 60.0;
-    drag(&mut h, pos2(left + 60.0, 150.0), pos2(left + 420.0, 158.0));
-    shot(&mut h, "epub");
-    assert!(!selected(&h).is_empty(), "text in a flowing book can be selected");
-    h.key_press(Key::ArrowRight);
-    settle(&mut h);
-    assert_eq!(h.state().state.book.as_ref().unwrap().page, 1);
-    shot(&mut h, "epub-2");
-    open(&mut h, "scan.pdf");
-    h.key_press_modifiers(Modifiers::COMMAND, Key::T);
-    settle(&mut h);
-    h.get_by_label_contains("Transcribe this page");
-    shot(&mut h, "scan-text");
+    let mut ui = start("dusk", |_, _| {});
+    ui.open("tides.epub");
+    ui.shot("epub");
+    ui.drag(point(px(120.0), px(200.0)), point(px(420.0), px(206.0)));
+    assert!(!ui.selected().is_empty(), "text in a flowing book can be selected");
+    ui.press("right");
+    assert_eq!(ui.read(|s| s.book.as_ref().unwrap().page), 1);
+    ui.shot("epub-2");
+    ui.open("scan.pdf");
+    ui.press("ctrl-t");
+    assert!(ui.shows("Transcribe this page"));
+    ui.shot("scan-text");
 }
 
 #[test]
 fn small_window() {
-    let mut h = start("daylight", |s, _| s.sidebar_open = true);
-    h.set_size(vec2(640.0, 480.0));
-    open(&mut h, "tides.pdf");
-    shot(&mut h, "small");
+    let mut ui = start_sized("daylight", 640.0, 480.0, |s, _| s.sidebar_open = true);
+    ui.open("tides.pdf");
+    let panels = |ui: &mut Ui| ui.read(|s| (s.settings.sidebar_open, s.settings.assistant_open));
+    assert_eq!(panels(&mut ui), (false, true), "one panel gives way");
+    ui.shot("small");
+    // Whichever one is asked for last is the one that stays.
+    for (cmd, want) in [
+        (Cmd::ToggleSidebar, (true, false)),
+        (Cmd::ToggleAssistant, (false, true)),
+        (Cmd::ToggleSidebar, (true, false)),
+    ] {
+        ui.act(Action::Cmd(cmd));
+        assert_eq!(panels(&mut ui), want);
+    }
+    ui.act(Action::Cmd(Cmd::Settings));
+    ui.shot("small-settings");
 }

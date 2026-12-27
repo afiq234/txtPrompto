@@ -1,0 +1,4 @@
+# Load fontconfig when the app starts instead of linking to it, so building on
+# Linux does not need its development files.
+[env]
+RUST_FONTCONFIG_DLOPEN = "1"

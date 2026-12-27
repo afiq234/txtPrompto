@@ -1,269 +1,372 @@
 //! Right panel: the conversation, and the box you type in.
 
-use eframe::egui::{self, Align, Key, Layout, Margin, RichText, ScrollArea, Stroke, Ui, vec2};
-use egui_commonmark::CommonMarkViewer;
-use egui_phosphor::regular as icon;
+use std::sync::Arc;
 
-use super::{Out, View, style};
+use gpui_kit::{
+    component::{
+        Disableable, Sizable,
+        button::{Button, ButtonVariants},
+        input::{InputEvent, Textarea, TextareaState},
+        popover::Popover,
+        scroll::ScrollableElement,
+        text::TextView,
+    },
+    prelude::*,
+    *,
+};
+use promto_kit::{ActivePalette, EmptyState, Loader, Row, card, chip, icon, icon_button, quote};
+
+use super::{
+    model::{AppModel, act, on_click},
+    style::{icon_name, motion},
+};
 use crate::{
     action::{Action, Cmd},
-    data::{Place, Theme},
-    state::{Message, Role, State},
+    command::hint,
+    data::Place,
+    state::{Message, Role as Who, State},
 };
 
-pub fn draw(ui: &mut Ui, s: &State, v: &mut View, t: &Theme, out: &mut Out) {
-    let frame = egui::Frame::new().fill(t.panel.0).inner_margin(Margin::same(12));
-    let mut open = s.settings.assistant_open;
-    let room = ui.available_width();
-    // Two panels, so the wide one does not overwrite the width you dragged.
-    let panel = if s.assistant_wide {
-        egui::Panel::right("assistant-wide").exact_size((room * 0.55).max(320.0)).resizable(false)
-    } else {
-        egui::Panel::right("assistant").default_size(390.0).size_range(300.0..=(room * 0.6).max(320.0))
-    };
-    panel.frame(frame).show_collapsible(ui, &mut open, |ui| {
-        header(ui, s, out);
-        let composer = ui.scope_id().with("composer-height");
-        let below = ui.data(|d| d.get_temp::<f32>(composer)).unwrap_or(120.0);
-        let height = (ui.available_height() - below - 10.0).max(60.0);
-        ui.allocate_ui(vec2(ui.available_width(), height), |ui| {
-            ui.set_min_height(height);
-            if s.chat.messages.is_empty() { welcome(ui, s, t, out) } else { messages(ui, s, v, t) }
-        });
-        let before = ui.cursor().top();
-        compose(ui, s, v, t, out);
-        let used = ui.cursor().top() - before;
-        if (used - below).abs() > 0.5 {
-            ui.data_mut(|d| d.insert_temp(composer, used));
-            ui.ctx().request_repaint();
-        }
-    });
-    if open != s.settings.assistant_open {
-        out.push(Action::Cmd(Cmd::ToggleAssistant));
-    }
+pub struct Assistant {
+    model: Entity<AppModel>,
+    draft: Entity<TextareaState>,
+    scroll: ScrollHandle,
+    models: ScrollHandle,
+    models_open: bool,
+    /// How much was said when last drawn, to follow new words.
+    said: usize,
+    /// Stands in for every picture an answer asks for.
+    blank: Arc<RenderImage>,
+    _subscriptions: [Subscription; 2],
 }
 
-fn header(ui: &mut Ui, s: &State, out: &mut Out) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        ui.label(RichText::new("Assistant").font(style::strong(14.0)));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if style::icon_button(ui, icon::CARET_LINE_RIGHT, "Hide the assistant (Ctrl+J)").clicked() {
-                out.push(Action::Cmd(Cmd::ToggleAssistant));
-            }
-            let (symbol, hint) = if s.assistant_wide {
-                (icon::ARROWS_IN_LINE_HORIZONTAL, "Narrower (Ctrl+Shift+J)")
-            } else {
-                (icon::ARROWS_OUT_LINE_HORIZONTAL, "Wider (Ctrl+Shift+J)")
-            };
-            if style::icon_button(ui, symbol, hint).clicked() {
-                out.push(Action::Cmd(Cmd::WidenAssistant));
-            }
-            if !s.chat.messages.is_empty()
-                && style::icon_button(ui, icon::NOTE_PENCIL, "Start over (Ctrl+N)").clicked()
-            {
-                out.push(Action::Cmd(Cmd::NewChat));
-            }
-        });
-    });
-}
-
-fn welcome(ui: &mut Ui, s: &State, t: &Theme, out: &mut Out) {
-    ui.add_space(ui.available_height() * 0.25);
-    ui.vertical_centered(|ui| {
-        let text = if s.book.is_some() {
-            "Select anything you don't understand, or ask about the page."
-        } else {
-            "Open something to read, and ask about it here."
-        };
-        ui.set_max_width(300.0);
-        ui.add(egui::Label::new(RichText::new(text).color(t.muted.0)).wrap());
-        ui.add_space(12.0);
-        if s.book.is_none() {
-            return;
-        }
-        for a in s.tables.assists.row.iter().filter(|a| a.on.contains(&Place::Page)) {
-            if style::chip(ui, t, &format!("{}  {}", style::named_icon(&a.icon), a.label)).clicked() {
-                out.push(Action::Assist(a.id.clone()));
-            }
-        }
-    });
-}
-
-fn messages(ui: &mut Ui, s: &State, v: &mut View, t: &Theme) {
-    ScrollArea::vertical().id_salt("messages").auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 8.0;
-        let last = s.chat.messages.len() - 1;
-        for (i, m) in s.chat.messages.iter().enumerate() {
-            ui.push_id(i, |ui| match m.role {
-                Role::Reader => reader_says(ui, m, t),
-                Role::Assistant => answer(ui, m, v, t, i == last && s.chat.job.is_some()),
-            });
-        }
-        ui.add_space(6.0);
-    });
-}
-
-fn reader_says(ui: &mut Ui, m: &Message, t: &Theme) {
-    ui.add_space(8.0);
-    style::card(t).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        if !m.quote.is_empty() {
-            let short: String = m.quote.chars().take(280).collect();
-            let dots = if short.len() < m.quote.len() { "…" } else { "" };
-            let quote = RichText::new(format!("{short}{dots}")).font(style::serif(13.0)).color(t.muted.0);
-            let r = egui::Frame::new()
-                .inner_margin(Margin { left: 10, ..Margin::ZERO })
-                .show(ui, |ui| ui.add(egui::Label::new(quote).wrap()))
-                .response;
-            let line = Stroke::new(2.0, t.accent.0);
-            ui.painter().vline(r.rect.left() + 1.0, r.rect.y_range(), line);
-        }
-        ui.add(egui::Label::new(&m.text).wrap());
-    });
-    if !m.note.is_empty() {
-        ui.label(RichText::new(&m.note).size(11.5).color(t.muted.0));
-    }
-}
-
-fn answer(ui: &mut Ui, m: &Message, v: &mut View, t: &Theme, live: bool) {
-    if !m.text.is_empty() {
-        CommonMarkViewer::new().max_image_width(Some(0)).show(ui, &mut v.markdown, &m.text);
-    }
-    if live && m.text.is_empty() {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(RichText::new(format!("Asking {}", m.note)).color(t.muted.0));
-        });
-    }
-    if !m.error.is_empty() {
-        let color = if m.error == "Stopped" { t.muted.0 } else { ui.visuals().error_fg_color };
-        ui.add(egui::Label::new(RichText::new(&m.error).color(color)).wrap());
-    }
-    if !live && !m.text.is_empty() {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(&m.note).size(11.5).color(t.muted.0));
-            if style::icon_button(ui, icon::COPY, "Copy answer").clicked() {
-                ui.ctx().copy_text(m.text.clone());
-            }
-        });
-    }
-}
-
-fn compose(ui: &mut Ui, s: &State, v: &mut View, t: &Theme, out: &mut Out) {
-    style::card(t).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        if let Some(text) = s.book.as_ref().and_then(|b| b.selected_text()) {
-            ui.horizontal(|ui| {
-                let label = format!("{}  {text}", icon::QUOTES);
-                let width = ui.available_width() - 40.0;
-                let g = style::one_line(ui, &label, egui::FontId::proportional(12.5), t.muted.0, width);
-                ui.label(g);
-                if style::icon_button(ui, icon::X, "Don't include this passage").clicked() {
-                    out.push(Action::Select(None));
+impl Assistant {
+    pub fn new(model: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Enter sends; Shift+Enter starts a new line.
+        let draft = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8).submit_on_enter(true));
+        let subscriptions = [
+            cx.observe_in(&model, window, Self::follow),
+            cx.subscribe(&draft, |this, draft, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    let text = draft.read(cx).value().to_string();
+                    act(&this.model, Action::Draft(text), cx);
                 }
-            });
+                InputEvent::PressEnter { shift: false, .. } => act(&this.model, Action::Ask, cx),
+                _ => {}
+            }),
+        ];
+        let blank = Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(1, 1))]));
+        Self {
+            model,
+            draft,
+            scroll: ScrollHandle::new(),
+            models: ScrollHandle::new(),
+            models_open: false,
+            said: 0,
+            blank,
+            _subscriptions: subscriptions,
         }
-        let mut draft = s.chat.draft.clone();
+    }
+
+    pub fn focus_draft(&self, window: &mut Window, cx: &mut App) {
+        self.draft.update(cx, |d, cx| d.focus(window, cx));
+    }
+
+    fn follow(&mut self, model: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) {
+        let s = &model.read(cx).state;
         let hint = match (&s.book, s.chat.messages.is_empty()) {
             (None, _) => "Ask anything",
             (Some(_), true) => "Ask about this page",
             (Some(_), false) => "Ask a follow-up",
         };
-        // Enter sends; Shift+Enter starts a new line.
-        let id = ui.scope_id().with("draft");
-        let send_key = ui.memory(|m| m.has_focus(id))
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
-        ScrollArea::vertical().id_salt("draft-scroll").max_height(160.0).show(ui, |ui| {
-            let r = ui.add(
-                egui::TextEdit::multiline(&mut draft)
-                    .id(id)
-                    .hint_text(hint)
-                    .frame(egui::Frame::NONE)
-                    .desired_rows(2)
-                    .desired_width(f32::INFINITY),
-            );
-            if std::mem::take(&mut v.focus_composer) {
-                r.request_focus();
+        let draft = s.chat.draft.clone();
+        let count = s.chat.messages.len();
+        let said = s.chat.messages.iter().map(|m| 1 + m.text.len() + m.error.len()).sum();
+        if said != self.said {
+            // Stay at the end unless the reader has scrolled up to reread.
+            let left = self.scroll.max_offset().y + self.scroll.offset().y;
+            let asked = count > 0 && s.chat.messages[count - 1].text.is_empty();
+            if left < px(40.0) || asked || self.said == 0 {
+                self.scroll.scroll_to_bottom();
             }
-            if r.changed() {
-                out.push(Action::Draft(draft.clone()));
-            }
-        });
-        if send_key {
-            out.push(Action::Ask);
+            self.said = said;
         }
-        ui.horizontal(|ui| {
-            model_menu(ui, s, v, t, out);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let busy = s.chat.job.is_some();
-                let (symbol, hint) = if busy { (icon::STOP, "Stop") } else { (icon::ARROW_UP, "Send (Enter)") };
-                let ready = busy || !draft.trim().is_empty();
-                let ink = if t.dark { t.bg.0 } else { egui::Color32::WHITE };
-                let button = egui::Button::new(RichText::new(symbol).size(16.0).color(ink))
-                    .fill(t.accent.0)
-                    .corner_radius(15)
-                    .min_size(vec2(30.0, 30.0));
-                if ui.add_enabled(ready, button).on_hover_text(hint).clicked() {
-                    out.push(if busy { Action::StopAi } else { Action::Ask });
-                }
-            });
+        self.draft.update(cx, |d, cx| {
+            d.set_placeholder(hint, window, cx);
+            if d.value() != draft {
+                d.set_value(draft, window, cx);
+            }
         });
-    });
+        cx.notify();
+    }
+
+    fn header(&self, s: &State) -> impl IntoElement {
+        let model = &self.model;
+        let (symbol, wide) = if s.assistant_wide {
+            ("minimize-2", "Narrower (Ctrl+Shift+J)")
+        } else {
+            ("maximize-2", "Wider (Ctrl+Shift+J)")
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Assistant"))
+            .when(!s.chat.messages.is_empty(), |el| {
+                el.child(
+                    icon_button("new-chat", "square-pen", hint(&s.tables, Cmd::NewChat))
+                        .on_click(on_click(model, || Action::Cmd(Cmd::NewChat))),
+                )
+            })
+            .child(icon_button("widen", symbol, wide).on_click(on_click(model, || Action::Cmd(Cmd::WidenAssistant))))
+            .child(
+                icon_button("hide-assistant", "panel-right-close", "Hide the assistant (Ctrl+J)")
+                    .on_click(on_click(model, || Action::Cmd(Cmd::ToggleAssistant))),
+            )
+    }
+
+    fn welcome(&self, s: &State) -> impl IntoElement {
+        let text = if s.book.is_some() {
+            "Select anything you don't understand, or ask about the page."
+        } else {
+            "Open something to read, and ask about it here."
+        };
+        let assists = s.tables.assists.row.iter().filter(|a| s.book.is_some() && a.on.contains(&Place::Page));
+        div().size_full().flex().items_center().justify_center().child(EmptyState::new("", text).children(
+            assists.map(|a| {
+                let id = a.id.clone();
+                chip(SharedString::from(format!("page-{id}")), a.label.clone())
+                    .icon(icon(icon_name(&a.icon)))
+                    .on_click(on_click(&self.model, move || Action::Assist(id.clone())))
+            }),
+        ))
+    }
+
+    fn messages(&self, s: &State, cx: &App) -> impl IntoElement {
+        let last = s.chat.messages.len() - 1;
+        div()
+            .size_full()
+            .relative()
+            .child(
+                div()
+                    .id("messages")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .pr_2()
+                    .pb_2()
+                    .children(s.chat.messages.iter().enumerate().map(|(i, m)| match m.role {
+                        Who::Reader => reader_says(m, cx).into_any_element(),
+                        Who::Assistant => {
+                            self.answer(i, m, i == last && s.chat.job.is_some(), s, cx).into_any_element()
+                        }
+                    })),
+            )
+            .vertical_scrollbar(&self.scroll)
+    }
+
+    fn answer(&self, i: usize, m: &Message, live: bool, s: &State, cx: &App) -> impl IntoElement {
+        let p = cx.palette();
+        let (text, blank) = (m.text.clone(), self.blank.clone());
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap_1()
+            .when(!m.text.is_empty(), |el| {
+                // An answer is not to be trusted with fetching pictures: the
+                // address alone could carry off what was asked.
+                let view = TextView::markdown(("answer", i), m.text.clone())
+                    .selectable(true)
+                    .image_source(move |_| ImageSource::Render(blank.clone()));
+                el.child(view)
+            })
+            .when(live && m.text.is_empty(), |el| {
+                el.child(
+                    div().py_4().flex().justify_center().child(
+                        Loader::new("asking", format!("Asking {}", m.note))
+                            .size(px(120.0))
+                            .motion(motion(s.settings.loading)),
+                    ),
+                )
+            })
+            .when(!m.error.is_empty(), |el| {
+                el.child(div().text_color(if m.error == "Stopped" { p.muted } else { p.danger }).child(m.error.clone()))
+            })
+            .when(!live && !m.text.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_size(p.small())
+                        .text_color(p.muted)
+                        .child(m.note.clone())
+                        .child(icon_button(("copy-answer", i), "copy", "Copy answer").on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        })),
+                )
+            })
+    }
+
+    fn compose(&self, s: &State, cx: &Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        let busy = s.chat.job.is_some();
+        let ready = busy || !s.chat.draft.trim().is_empty();
+        let (symbol, hint) = if busy { ("square", "Stop") } else { ("arrow-up", "Send (Enter)") };
+        let selected = s.book.as_ref().and_then(|b| b.selected_text());
+        let (small, muted) = (p.small(), p.muted);
+        card(cx)
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap_1()
+            .p_2()
+            .when_some(selected, |el, text| {
+                let line: String = text.chars().take(200).map(|c| if c == '\n' { ' ' } else { c }).collect();
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_size(small)
+                        .text_color(muted)
+                        .child(icon("quote").size(px(13.0)).flex_none())
+                        .child(div().flex_1().min_w_0().truncate().child(line))
+                        .child(
+                            icon_button("drop-quote", "x", "Don't include this passage")
+                                .on_click(on_click(&self.model, || Action::Select(None))),
+                        ),
+                )
+            })
+            .child(Textarea::new(&self.draft).appearance(false))
+            .child(
+                div().flex().items_center().justify_between().child(self.model_menu(s, cx)).child(
+                    Button::new("send")
+                        .primary()
+                        .small()
+                        .rounded(px(15.0))
+                        .icon(icon(symbol))
+                        .tooltip(hint)
+                        .accessibility_label(hint)
+                        .disabled(!ready)
+                        .on_click(on_click(&self.model, move || if busy { Action::StopAi } else { Action::Ask })),
+                ),
+            )
+    }
+
+    fn model_menu(&self, s: &State, cx: &Context<Self>) -> impl IntoElement {
+        let (provider, model) = (&s.provider().name, s.model());
+        let name = if model.is_empty() { provider.clone() } else { format!("{provider} · {model}") };
+        let name: String = name.chars().take(34).collect();
+        let (this, scroll) = (self.model.clone(), self.models.clone());
+        Popover::new("models")
+            .anchor(Anchor::BottomLeft)
+            .open(self.models_open)
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.models_open = *open;
+                if *open {
+                    this.model.update(cx, |m, cx| m.probe(cx));
+                }
+                cx.notify();
+            }))
+            .trigger(Button::new("model-button").ghost().small().compact().label(name).dropdown_caret(true))
+            .content(move |_, _, cx| model_list(&this, &scroll, cx))
+    }
 }
 
-fn model_menu(ui: &mut Ui, s: &State, v: &mut View, t: &Theme, out: &mut Out) {
-    let p = s.provider();
-    let model = s.model();
-    let name = if model.is_empty() { p.name.clone() } else { format!("{} · {model}", p.name) };
-    let name: String = name.chars().take(38).collect();
-    let button = egui::Button::new(RichText::new(format!("{name}  {}", icon::CARET_DOWN)).size(12.5).color(t.muted.0));
-    let r = ui.add(button.fill(t.raised.0));
-    if r.clicked() && ui.input(|i| i.time) - v.probed_at > 10.0 {
-        v.probed_at = ui.input(|i| i.time);
-        out.push(Action::ProbeProviders);
-    }
-    egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        ui.set_width(330.0);
-        ui.spacing_mut().item_spacing.y = 2.0;
-        for row in &s.tables.providers {
-            let status = s.status.get(&row.id);
-            let note = match status {
-                None => "Checking",
-                Some(st) if !st.ready => "Set up",
-                Some(_) if row.local => "On this computer",
-                Some(_) => "Ready",
-            };
-            let on = row.id == p.id;
-            let symbol = if on { icon::CHECK } else { icon::CIRCLE };
-            let r = style::row(ui, t, symbol, &row.name, note, on);
-            let r = match status {
-                Some(st) if !st.ready => r.on_hover_text(&st.detail),
-                _ => r,
-            };
-            if r.clicked() {
-                out.push(Action::SetProvider(row.id.clone()));
-            }
-        }
-        ui.separator();
-        match s.status.get(&p.id) {
-            Some(st) if !st.ready => {
-                ui.add(egui::Label::new(RichText::new(&st.detail).size(12.5).color(t.muted.0)).wrap());
-            }
-            _ => {
-                ui.label(RichText::new(format!("{} model", p.name)).size(12.0).color(t.muted.0));
-                ScrollArea::vertical().id_salt("models").max_height(210.0).show(ui, |ui| {
-                    let chosen = s.settings.models.get(&p.id).map_or("", String::as_str);
-                    if style::row(ui, t, "", "Default", "", chosen.is_empty()).clicked() {
-                        out.push(Action::SetModel(String::new()));
-                    }
-                    for m in s.models() {
-                        if style::row(ui, t, "", &m, "", chosen == m).clicked() {
-                            out.push(Action::SetModel(m));
-                        }
-                    }
-                });
-            }
-        }
+/// Every provider with its state, then the models of the chosen one.
+fn model_list(model: &Entity<AppModel>, scroll: &ScrollHandle, cx: &App) -> impl IntoElement + use<> {
+    let s = &model.read(cx).state;
+    let p = cx.palette();
+    let now = s.provider();
+    let providers = s.tables.providers.iter().map(|row| {
+        let note = match s.status.get(&row.id) {
+            None => "Checking",
+            Some(st) if !st.ready => "Set up",
+            Some(_) if row.local => "On this computer",
+            Some(_) => "Ready",
+        };
+        let on = row.id == now.id;
+        let id = row.id.clone();
+        Row::new(SharedString::from(format!("provider-{id}")), row.name.clone())
+            .icon(if on { "check" } else { "circle" })
+            .note(note)
+            .selected(on)
+            .on_click(on_click(model, move || Action::SetProvider(id.clone())))
     });
+    let list = div().w(px(330.0)).flex().flex_col().children(providers).child(
+        div().my_2().h(px(1.0)).flex_none().bg(p.border),
+    );
+    let small = || div().px_2().text_size(p.small()).text_color(p.muted);
+    if let Some(st) = s.status.get(&now.id).filter(|st| !st.ready) {
+        return list.child(small().child(st.detail.clone()));
+    }
+    let chosen = s.settings.models.get(&now.id).map_or("", String::as_str);
+    let names = std::iter::once(String::new()).chain(s.models());
+    let rows = names.enumerate().map(|(i, name)| {
+        let label = if name.is_empty() { "Default".to_owned() } else { name.clone() };
+        Row::new(("model", i), label)
+            .selected(chosen == name)
+            .on_click(on_click(model, move || Action::SetModel(name.clone())))
+    });
+    list.child(small().child(format!("{} model", now.name))).child(
+        div()
+            .id("model-names")
+            .max_h(px(210.0))
+            .overflow_y_scroll()
+            .track_scroll(scroll)
+            .flex()
+            .flex_col()
+            .children(rows),
+    )
+}
+
+fn reader_says(m: &Message, cx: &App) -> impl IntoElement {
+    let p = cx.palette();
+    let short: String = m.quote.chars().take(280).collect();
+    let dots = if short.len() < m.quote.len() { "…" } else { "" };
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap_1()
+        .pt_2()
+        .child(
+            card(cx)
+                .p_2()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .when(!short.is_empty(), |el| el.child(quote(format!("{short}{dots}"), cx)))
+                .child(m.text.clone()),
+        )
+        .when(!m.note.is_empty(), |el| {
+            el.child(div().text_size(p.small()).text_color(p.muted).child(m.note.clone()))
+        })
+}
+
+impl Render for Assistant {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let cx = &*cx;
+        let s = &self.model.read(cx).state;
+        let body = if s.chat.messages.is_empty() {
+            self.welcome(s).into_any_element()
+        } else {
+            self.messages(s, cx).into_any_element()
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .bg(cx.palette().panel)
+            .child(self.header(s))
+            .child(div().flex_1().min_h_0().child(body))
+            .child(self.compose(s, cx))
+    }
 }

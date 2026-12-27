@@ -88,17 +88,17 @@ fn scans_are_recognised() {
 fn pages_are_drawn_in_the_theme() {
     let (engine, rx) = engine();
     engine.send(ToEngine::Open(fixture("tides.pdf")));
-    let paper = eframe::egui::Color32::from_rgb(10, 20, 30);
-    let ink = eframe::egui::Color32::from_rgb(200, 210, 220);
+    let paper = txtpromto::color::Rgb(10, 20, 30);
+    let ink = txtpromto::color::Rgb(200, 210, 220);
     engine.send(ToEngine::Want(vec![Shot { page: 0, width: 420, tint: Tint { paper, ink } }]));
     let img = loop {
         if let FromEngine::Shot(_, _, img) = rx.recv_timeout(Duration::from_secs(20)).unwrap() {
             break img;
         }
     };
-    assert_eq!(img.resolution(), [420, 595]);
-    assert_eq!(img.pixels()[0], paper);
-    assert!(img.pixels().iter().any(|p| p.r() > 180), "the ink is light");
+    assert_eq!((img.width, img.height), (420, 595));
+    assert_eq!(img.pixel(0, 0), paper);
+    assert!(img.rgba.chunks(4).any(|p| p[0] > 180), "the ink is light");
 }
 
 #[test]
@@ -246,7 +246,7 @@ fn deeply_nested_html_does_not_overflow() {
 fn find_ignores_case_and_line_breaks() {
     let chars: Vec<char> = "The Sea\nkeeps THE sea".chars().collect();
     assert_eq!(doc::find(&chars, "the sea"), [0..7, 14..21]);
-    assert_eq!(doc::find(&chars, "sea keeps"), [4..13]);
+    assert_eq!(doc::find(&chars, "sea keeps"), std::slice::from_ref(&(4..13)));
     assert!(doc::find(&chars, "  ").is_empty());
 }
 

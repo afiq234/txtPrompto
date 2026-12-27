@@ -4,15 +4,18 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::mpsc::{Receiver, Sender, channel},
+    sync::{
+        Arc,
+        mpsc::{Receiver, Sender, channel},
+    },
 };
 
-use eframe::egui;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
-    action::{Action, Effect},
+    action::{Action, Effect, HostRequest},
     ai::{self, AiEvent, Cancel, Request},
+    color::Picture,
     data,
     doc::{
         self,
@@ -22,17 +25,20 @@ use crate::{
     state::{BookMemory, Settings, State},
 };
 
+/// Called from any thread when there is something to receive.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
 /// A sender that also wakes the window.
 #[derive(Clone)]
 pub struct Bus {
     tx: Sender<Action>,
-    ctx: egui::Context,
+    wake: Wake,
 }
 
 impl Bus {
     pub fn send(&self, action: Action) -> bool {
         let ok = self.tx.send(action).is_ok();
-        self.ctx.request_repaint();
+        (self.wake)();
         ok
     }
 }
@@ -42,17 +48,15 @@ pub struct Runtime {
     pub rx: Receiver<Action>,
     /// Finished page pictures, kept apart from actions because they are big
     /// and belong to the view, not the state.
-    pub shots: Receiver<(String, Shot, egui::ColorImage)>,
+    pub shots: Receiver<(String, Shot, Picture)>,
     pub engine: Engine,
     running: HashMap<u64, Cancel>,
-    pub focus_composer: bool,
-    pub focus_search: bool,
 }
 
 impl Runtime {
-    pub fn new(ctx: &egui::Context, watch_light: Option<Vec<data::ClockPoint>>) -> Self {
+    pub fn new(wake: Wake, watch_light: Option<Vec<data::ClockPoint>>) -> Self {
         let (tx, rx) = channel();
-        let bus = Bus { tx, ctx: ctx.clone() };
+        let bus = Bus { tx, wake };
         let (shot_tx, shots) = channel();
         let out = bus.clone();
         let engine = Engine::start(move |msg| match msg {
@@ -68,17 +72,18 @@ impl Runtime {
             }
             FromEngine::Shot(key, shot, img) => {
                 let _ = shot_tx.send((key, shot, img));
-                out.ctx.request_repaint();
+                (out.wake)();
             }
         });
         if let Some(clock) = watch_light {
             let out = bus.clone();
             std::thread::spawn(move || light::watch(clock, |r| out.send(Action::Light(r))));
         }
-        Self { bus, rx, shots, engine, running: HashMap::new(), focus_composer: false, focus_search: false }
+        Self { bus, rx, shots, engine, running: HashMap::new() }
     }
 
-    pub fn run(&mut self, state: &mut State, effect: Effect) {
+    /// Carries out one effect, or hands back what only the window can do.
+    pub fn run(&mut self, state: &mut State, effect: Effect) -> Option<HostRequest> {
         match effect {
             Effect::PickFile => {
                 let bus = self.bus.clone();
@@ -132,7 +137,6 @@ impl Runtime {
                     });
                 }
             }
-            Effect::Copy(text) => self.bus.ctx.copy_text(text),
             Effect::Export { name, text } => {
                 let bus = self.bus.clone();
                 std::thread::spawn(move || {
@@ -163,12 +167,9 @@ impl Runtime {
                     }
                 });
             }
-            Effect::FocusComposer => self.focus_composer = true,
-            Effect::FocusSearch => self.focus_search = true,
-            Effect::Fullscreen(on) => {
-                self.bus.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
-            }
+            Effect::Host(request) => return Some(request),
         }
+        None
     }
 
     fn start(

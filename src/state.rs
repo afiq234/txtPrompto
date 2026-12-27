@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ai::Status,
-    data::Tables,
+    color::Rgb,
+    data::{Tables, Theme},
     doc::{Book, FlowPage, Kind, PageText, flow},
     light::LightState,
 };
@@ -33,6 +34,40 @@ pub enum Face {
 pub enum Tab {
     Contents,
     Search,
+}
+
+/// What to show while something takes its time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Loading {
+    /// A book with butterflies rising out of it.
+    #[default]
+    Butterflies,
+    Spinner,
+    /// The same book, holding still.
+    Still,
+}
+
+/// What decides between the light theme and the dark one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    /// Follow the desktop.
+    #[default]
+    System,
+    Light,
+    Dark,
+    /// Follow the light in the room, by `light.toml`.
+    Room,
+}
+
+/// Something shown over everything else until it is dismissed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dialog {
+    Settings,
+    CommandPalette,
+    Shortcuts,
+    About,
 }
 
 /// A place in the text: page, then character within it.
@@ -106,7 +141,7 @@ impl OpenBook {
     }
 
     /// The characters behind a selection in the face now showing.
-    fn shown_chars(&self, page: usize) -> Option<&[char]> {
+    pub fn shown_chars(&self, page: usize) -> Option<&[char]> {
         if self.info.kind == Kind::Flow {
             Some(&self.info.flow.get(page)?.chars)
         } else if self.face == Face::Text {
@@ -220,8 +255,27 @@ pub struct Recent {
 pub struct Settings {
     pub provider: String,
     pub models: BTreeMap<String, String>,
+    pub mode: Mode,
+    pub light_theme: String,
+    pub dark_theme: String,
+    /// The theme in use now, worked out from the three above.
     pub theme: String,
-    pub auto_light: bool,
+    pub accent: Option<Rgb>,
+    /// Words in the app itself.
+    pub text_color: Option<Rgb>,
+    /// Words in the book.
+    pub book_color: Option<Rgb>,
+    /// What lies behind the book. The book itself does not change with it.
+    pub background: Option<Rgb>,
+    /// Show the book in its own colours, whatever the app looks like.
+    pub keep_book_colors: bool,
+    pub ui_font: String,
+    pub ui_font_size: f32,
+    pub book_font: String,
+    pub line_height: f32,
+    /// Open the last book again at the start.
+    pub restore_last: bool,
+    pub loading: Loading,
     pub backlight: bool,
     pub dim: f32,
     pub warmth: f32,
@@ -237,8 +291,21 @@ impl Default for Settings {
         Self {
             provider: "claude".into(),
             models: BTreeMap::new(),
-            theme: "dusk".into(),
-            auto_light: true,
+            mode: Mode::System,
+            light_theme: "daylight".into(),
+            dark_theme: "dusk".into(),
+            theme: "daylight".into(),
+            accent: None,
+            text_color: None,
+            book_color: None,
+            background: None,
+            keep_book_colors: false,
+            ui_font: "Arial".into(),
+            ui_font_size: 14.0,
+            book_font: "Arial".into(),
+            line_height: 1.6,
+            restore_last: false,
+            loading: Loading::Butterflies,
             backlight: false,
             dim: 0.0,
             warmth: 0.0,
@@ -267,11 +334,14 @@ pub struct State {
     pub queue: Queue,
     pub status: HashMap<String, Status>,
     pub light: LightState,
+    /// The desktop is dark.
+    pub system_dark: bool,
     pub query: String,
     pub hits: Vec<Hit>,
     pub tab: Tab,
     pub assistant_wide: bool,
     pub focus: bool,
+    pub dialog: Option<Dialog>,
     pub notice: Option<String>,
     pub next_job: u64,
 }
@@ -280,6 +350,7 @@ impl State {
     pub fn new(tables: Tables, settings: Settings) -> Self {
         Self {
             light: LightState::default(),
+            system_dark: false,
             tables,
             settings,
             book: None,
@@ -292,6 +363,7 @@ impl State {
             tab: Tab::Contents,
             assistant_wide: false,
             focus: false,
+            dialog: None,
             notice: None,
             next_job: 1,
         }
@@ -323,7 +395,40 @@ impl State {
         }
     }
 
-    pub fn theme(&self) -> &crate::data::Theme {
-        self.tables.theme(&self.settings.theme)
+    /// The colours to draw with: the theme, then what the reader changed.
+    pub fn theme(&self) -> Theme {
+        let set = &self.settings;
+        let mut t = self.tables.theme(&set.theme).clone();
+        if let Some(c) = set.accent {
+            t.accent = c;
+        }
+        if let Some(c) = set.text_color {
+            t.text = c;
+            t.muted = c.mix(t.panel, 0.35);
+        }
+        if set.keep_book_colors {
+            t = t.veiled(set.warmth, set.dim);
+            (t.paper, t.ink) = (Rgb::WHITE, Rgb(0x11, 0x11, 0x13));
+        }
+        if let Some(c) = set.book_color {
+            t.ink = c;
+        }
+        t
+    }
+
+    /// The theme for what lies behind the book.
+    pub fn backdrop(&self) -> Theme {
+        let t = self.theme();
+        match self.settings.background {
+            Some(bg) => t.over(bg),
+            None => t,
+        }
+    }
+
+    /// Warmth and dimming to lay over the whole window. Nothing when the book
+    /// has to keep its colours: then `theme` has them worked in already.
+    pub fn veil(&self) -> (f32, f32) {
+        let set = &self.settings;
+        if set.keep_book_colors { (0.0, 0.0) } else { (set.warmth, set.dim) }
     }
 }

@@ -9,9 +9,12 @@
 pub mod action;
 pub mod ai;
 pub mod app;
+pub mod color;
+pub mod command;
 pub mod data;
 pub mod doc;
 pub mod light;
+pub mod menu;
 pub mod runtime;
 pub mod state;
 pub mod ui;

@@ -8,19 +8,25 @@ use crate::{
     ai::{AiEvent, Status},
     doc::{Book, PageText},
     light::Reading,
-    state::{BookMemory, Selection, Zoom},
+    color::Rgb,
+    state::{BookMemory, Loading, Mode, Selection, Zoom},
 };
 
 /// Commands with no arguments: what a key or a toolbar button can trigger.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Cmd {
     Open,
     CloseBook,
+    ExportText,
+    Settings,
+    OpenConfig,
+    Quit,
     NextPage,
     PrevPage,
     FirstPage,
     LastPage,
+    GoToPage,
     ZoomIn,
     ZoomOut,
     FitWidth,
@@ -33,7 +39,16 @@ pub enum Cmd {
     FocusMode,
     FocusComposer,
     NewChat,
+    StopAnswer,
+    TranscribePage,
+    TranscribeBook,
+    StopTranscribing,
     Copy,
+    SelectPage,
+    ClearSelection,
+    CommandPalette,
+    Shortcuts,
+    About,
     Escape,
 }
 
@@ -80,7 +95,8 @@ pub enum Action {
 
     // Light and look
     Light(Reading),
-    SetAutoLight(bool),
+    /// The desktop turned dark or light.
+    SystemDark(bool),
     SetBacklight(bool),
     BacklightWas(Result<f32, String>),
     SetTheme(String),
@@ -88,9 +104,32 @@ pub enum Action {
     SetWarmth(f32),
     SetFontSize(f32),
     SetLanguage(String),
+    Prefer(Preference),
+    ResetSettings,
 
     Notice(String),
     DismissNotice,
+    CloseDialog,
+}
+
+/// One choice on the settings screen that needs nothing but remembering.
+/// `None` for a colour means the theme decides.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Preference {
+    Mode(Mode),
+    LightTheme(String),
+    DarkTheme(String),
+    Accent(Option<Rgb>),
+    TextColor(Option<Rgb>),
+    BookColor(Option<Rgb>),
+    Background(Option<Rgb>),
+    KeepBookColors(bool),
+    UiFont(String),
+    UiFontSize(f32),
+    BookFont(String),
+    LineHeight(f32),
+    RestoreLast(bool),
+    Loading(Loading),
 }
 
 /// Work the outside world has to do. `update` only describes it.
@@ -103,13 +142,24 @@ pub enum Effect {
     Transcribe { job: u64, page: usize, request: crate::ai::Request },
     Cancel(u64),
     ProbeProviders,
-    Copy(String),
     Export { name: String, text: String },
     SaveSettings,
     SaveMemory,
     ReadBacklight,
     SetBacklight(f32),
+    /// Something only the window can do.
+    Host(HostRequest),
+}
+
+/// What the runtime cannot do alone. Whoever owns the window carries it out,
+/// so neither `update` nor `runtime` needs to know which toolkit draws it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostRequest {
+    Copy(String),
     FocusComposer,
     FocusSearch,
+    FocusPageBox,
     Fullscreen(bool),
+    OpenFolder(PathBuf),
+    Quit,
 }
