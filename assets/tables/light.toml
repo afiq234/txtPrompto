@@ -1,0 +1,73 @@
+# Room light, in lux, decides how the page looks. The first row whose
+# max_lux is not exceeded wins. backlight is a share of full brightness and is
+# only applied when the reader turns that on.
+
+# How far past a boundary the light must move before switching back, so a
+# passing cloud does not make the page flicker between looks.
+hysteresis = 0.25
+
+[[row]]
+id = "dark-room"
+name = "Dark room"
+max_lux = 15
+theme = "midnight"
+dim = 0.12
+warmth = 0.45
+backlight = 0.15
+
+[[row]]
+id = "lamplight"
+name = "Lamplight"
+max_lux = 120
+theme = "dusk"
+dim = 0.0
+warmth = 0.30
+backlight = 0.35
+
+[[row]]
+id = "indoors"
+name = "Indoors"
+max_lux = 600
+theme = "paper"
+dim = 0.0
+warmth = 0.10
+backlight = 0.55
+
+[[row]]
+id = "bright"
+name = "Bright"
+max_lux = 1000000
+theme = "daylight"
+dim = 0.0
+warmth = 0.0
+backlight = 0.9
+
+# Without a light sensor, the clock stands in for one: typical indoor light by
+# local hour, blended between rows.
+[[clock]]
+hour = 0
+lux = 5
+[[clock]]
+hour = 6
+lux = 10
+[[clock]]
+hour = 8
+lux = 300
+[[clock]]
+hour = 11
+lux = 800
+[[clock]]
+hour = 15
+lux = 800
+[[clock]]
+hour = 18
+lux = 200
+[[clock]]
+hour = 20
+lux = 80
+[[clock]]
+hour = 22
+lux = 30
+[[clock]]
+hour = 24
+lux = 5

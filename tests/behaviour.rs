@@ -1,0 +1,294 @@
+//! What the app does, tested without a window, files or a network.
+
+use std::sync::Arc;
+
+use txtpromto::{
+    action::{Action, Cmd, Effect, Scope},
+    ai::AiEvent,
+    app::parse_shortcut,
+    data::{Tables, Transport},
+    doc::{Book, Kind, PageText, flow},
+    light::{Reading, Source, clock_lux},
+    state::{BookMemory, Face, Selection, Settings, State},
+    update::{update, whole_text},
+};
+
+fn page(text: &str) -> PageText {
+    let chars: Vec<char> = text.chars().collect();
+    let boxes = (0..chars.len()).map(|i| [i as f32 * 5.0, 10.0, i as f32 * 5.0 + 5.0, 20.0]).collect();
+    PageText { chars, boxes }
+}
+
+fn state() -> State {
+    State::new(Tables::builtin(), Settings::default())
+}
+
+fn with_book(pages: &[&str]) -> State {
+    let mut s = state();
+    let book = Book {
+        path: "/x/tides.pdf".into(),
+        key: "k".into(),
+        title: "Tides".into(),
+        kind: Kind::Paged,
+        sizes: vec![[400.0, 600.0]; pages.len()],
+        flow: vec![],
+        outline: vec![],
+    };
+    update(&mut s, Action::OpenPath("/x/tides.pdf".into()));
+    update(&mut s, Action::Opened("/x/tides.pdf".into(), Ok((Box::new(book), BookMemory::default()))));
+    for (i, t) in pages.iter().enumerate() {
+        update(&mut s, Action::PageText("k".into(), i, page(t)));
+    }
+    s
+}
+
+const A: &str = "The moon pulls the water toward it all day long.";
+const B: &str = "Neap tides are smaller than spring tides, every time.";
+const C: &str = "The far side of the Earth bulges as well as the near.";
+
+fn choose(s: &mut State, page: usize, from: usize, to: usize) {
+    let sel = Selection { from: (page, from), to: (page, to), done: true };
+    update(s, Action::Select(Some(sel)));
+}
+
+fn the_ask(fx: Vec<Effect>) -> (u64, txtpromto::ai::Request, Option<usize>) {
+    fx.into_iter()
+        .find_map(|e| match e {
+            Effect::Ask { job, request, page_image } => Some((job, request, page_image)),
+            _ => None,
+        })
+        .expect("a question was sent")
+}
+
+#[test]
+fn built_in_tables_are_sound() {
+    let t = Tables::builtin();
+    for k in t.keys.keys().chain(t.assists.row.iter().map(|a| &a.key).filter(|k| !k.is_empty())) {
+        assert!(parse_shortcut(k).is_some(), "shortcut {k}");
+    }
+    for l in &t.light.row {
+        assert!(t.themes.iter().any(|x| x.id == l.theme), "{} names a missing theme", l.id);
+    }
+    assert!(t.light.row.windows(2).all(|w| w[0].max_lux < w[1].max_lux));
+    assert!(t.assist("ask").is_some());
+}
+
+#[test]
+fn user_tables_change_and_add_rows_and_typos_are_reported() {
+    let dir = std::env::temp_dir().join(format!("txtpromto-tables-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("providers.toml"),
+        "[[row]]\nid='ollama'\nbase_url='http://box:1/v1'\n[[row]]\nid='mine'\nname='Mine'\ntransport='openai-http'\nbase_url='http://x/v1'\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("themes.toml"), "[[row]\nbroken").unwrap();
+    let (t, problems) = Tables::load_from(Some(dir.clone()));
+    std::fs::remove_dir_all(dir).ok();
+    assert_eq!(t.provider("ollama").base_url, "http://box:1/v1");
+    assert_eq!(t.provider("ollama").name, "Ollama", "other fields stay");
+    assert_eq!(t.provider("mine").transport, Transport::OpenaiHttp);
+    assert_eq!(t.themes.len(), 4, "the built-in themes survive a broken file");
+    assert!(problems.len() == 1 && problems[0].contains("themes.toml"), "{problems:?}");
+}
+
+#[test]
+fn explaining_a_selection_sends_it_with_the_pages_around() {
+    let mut s = with_book(&[A, B, C]);
+    update(&mut s, Action::GoTo(1));
+    choose(&mut s, 1, 0, 10);
+    let (_, req, image) = the_ask(update(&mut s, Action::Assist("explain".into())));
+    let sent = &req.turns.last().unwrap().text;
+    for part in ["Neap tides\n", A, B, C, "current=\"true\"", "title=\"Tides\""] {
+        assert!(format!("{sent}\n").contains(part), "missing {part:?} in {sent}");
+    }
+    assert_eq!(image, None);
+    assert_eq!(s.chat.messages[0].quote, "Neap tides");
+    assert_eq!(s.chat.messages[0].text, "Explain");
+}
+
+#[test]
+fn a_scanned_page_is_sent_as_a_picture() {
+    let mut s = with_book(&[""]);
+    update(&mut s, Action::Draft("What is this?".into()));
+    let (_, _, image) = the_ask(update(&mut s, Action::Ask));
+    assert_eq!(image, Some(0));
+    assert!(s.chat.messages[0].note.contains("picture"));
+}
+
+#[test]
+fn small_models_get_less_and_the_reader_is_told() {
+    let long = "tide ".repeat(4000);
+    let mut s = with_book(&[&long]);
+    update(&mut s, Action::SetProvider("ollama".into()));
+    update(&mut s, Action::Draft("Why?".into()));
+    let (_, req, _) = the_ask(update(&mut s, Action::Ask));
+    assert!(req.turns[0].text.chars().count() < 9_500);
+    assert!(s.chat.messages[0].note.contains("shortened"));
+}
+
+#[test]
+fn braces_in_a_passage_are_left_alone() {
+    let mut s = with_book(&["Write {page} and {title} here, in twenty letters."]);
+    choose(&mut s, 0, 0, 24);
+    let (_, req, _) = the_ask(update(&mut s, Action::Assist("define".into())));
+    assert!(req.turns[0].text.ends_with("Write {page} and {title}"), "{}", req.turns[0].text);
+}
+
+#[test]
+fn answers_stream_in_and_late_ones_are_ignored() {
+    let mut s = with_book(&[A]);
+    update(&mut s, Action::Draft("One?".into()));
+    let (first, ..) = the_ask(update(&mut s, Action::Ask));
+    update(&mut s, Action::Ai(first, AiEvent::Text("Half".into())));
+    let fx = update(&mut s, Action::StopAi);
+    assert!(fx.iter().any(|e| matches!(e, Effect::Cancel(j) if *j == first)));
+    assert_eq!(s.chat.messages[1].error, "Stopped");
+
+    update(&mut s, Action::Draft("Two?".into()));
+    let (second, req, _) = the_ask(update(&mut s, Action::Ask));
+    assert_eq!(req.turns.len(), 3, "the earlier exchange is part of the question");
+    update(&mut s, Action::Ai(first, AiEvent::Text("LATE".into())));
+    update(&mut s, Action::Ai(second, AiEvent::Text("Yes".into())));
+    update(&mut s, Action::Ai(second, AiEvent::Done));
+    assert_eq!(s.chat.messages[3].text, "Yes");
+    assert_eq!(s.chat.job, None);
+}
+
+#[test]
+fn an_answer_for_a_closed_book_goes_nowhere() {
+    let mut s = with_book(&[A]);
+    update(&mut s, Action::Draft("One?".into()));
+    let (job, ..) = the_ask(update(&mut s, Action::Ask));
+    let fx = update(&mut s, Action::Cmd(Cmd::CloseBook));
+    assert!(fx.iter().any(|e| matches!(e, Effect::Cancel(j) if *j == job)));
+    let order: Vec<_> = fx.iter().map(|e| format!("{e:?}")).collect();
+    let at = |n: &str| order.iter().position(|o| o == n).unwrap();
+    assert!(at("SaveMemory") < at("CloseBook"), "notes are saved before the book goes");
+}
+
+#[test]
+fn transcribing_a_book_skips_done_pages_and_stops_on_error() {
+    let mut s = with_book(&["", "", ""]);
+    let next = |fx: Vec<Effect>| {
+        fx.into_iter().find_map(|e| if let Effect::Transcribe { job, page, .. } = e { Some((job, page)) } else { None })
+    };
+    let (job, page) = next(update(&mut s, Action::Transcribe(Scope::Page))).unwrap();
+    assert_eq!(page, 0);
+    assert!(next(update(&mut s, Action::Transcribe(Scope::Book))).is_none(), "one run at a time");
+    update(&mut s, Action::Transcript(job, 0, Ok("# One".into())));
+
+    let (job, page) = next(update(&mut s, Action::Transcribe(Scope::Book))).unwrap();
+    assert_eq!(page, 1);
+    let (job, page) = next(update(&mut s, Action::Transcript(job, 1, Ok("Two".into())))).unwrap();
+    assert_eq!(page, 2);
+    assert!(next(update(&mut s, Action::Transcript(job, 2, Err("no".into())))).is_none());
+    assert!(s.notice.as_ref().unwrap().contains("page 3"));
+    assert_eq!(s.queue.job, None);
+
+    let (text, missing) = whole_text(s.book.as_ref().unwrap());
+    assert!(text.contains("# One") && text.contains("Two") && missing == 1);
+}
+
+#[test]
+fn search_finds_transcribed_scans_and_pages_read_later() {
+    let mut s = with_book(&["", B]);
+    let fx = update(&mut s, Action::Transcribe(Scope::Page));
+    let Some(Effect::Transcribe { job, .. }) = fx.into_iter().next() else { panic!() };
+    update(&mut s, Action::Transcript(job, 0, Ok("Spring tides here".into())));
+    update(&mut s, Action::Search("spring tides".into()));
+    assert_eq!(s.hits.iter().map(|h| h.page).collect::<Vec<_>>(), [0, 1]);
+}
+
+#[test]
+fn text_face_selection_uses_the_text_on_screen() {
+    let mut s = with_book(&["Two words\nand two more words, long enough."]);
+    update(&mut s, Action::Cmd(Cmd::ToggleText));
+    let b = s.book.as_mut().unwrap();
+    assert_eq!(b.face, Face::Text);
+    b.flow_page(0).unwrap();
+    choose(&mut s, 0, 0, 13);
+    assert_eq!(s.book.as_ref().unwrap().selected_text().unwrap(), "Two words and");
+}
+
+#[test]
+fn light_follows_the_room_without_flicker() {
+    let mut s = state();
+    let sensor = |lux| Action::Light(Reading { lux, source: Source::Sensor });
+    update(&mut s, sensor(1.0));
+    assert_eq!(s.settings.theme, "midnight");
+    for _ in 0..20 {
+        update(&mut s, sensor(5000.0));
+    }
+    assert_eq!(s.settings.theme, "daylight");
+    // Just below the 600 lux boundary is not enough to switch back.
+    for _ in 0..20 {
+        update(&mut s, sensor(560.0));
+    }
+    assert_eq!(s.settings.theme, "daylight");
+    for _ in 0..20 {
+        update(&mut s, sensor(400.0));
+    }
+    assert_eq!(s.settings.theme, "paper");
+
+    update(&mut s, Action::SetTheme("midnight".into()));
+    for _ in 0..20 {
+        update(&mut s, sensor(5000.0));
+    }
+    assert_eq!(s.settings.theme, "midnight", "a choice by hand wins");
+}
+
+#[test]
+fn the_clock_blends_between_rows() {
+    let t = Tables::builtin();
+    assert_eq!(clock_lux(&t.light.clock, 0.0), 5.0);
+    assert_eq!(clock_lux(&t.light.clock, 7.0), 155.0);
+    assert_eq!(clock_lux(&t.light.clock, 23.99).round(), 5.0);
+}
+
+#[test]
+fn screen_brightness_is_left_alone_unless_asked_and_is_put_back() {
+    let mut s = state();
+    let touches = |fx: &[Effect]| fx.iter().any(|e| matches!(e, Effect::SetBacklight(_)));
+    assert!(!touches(&update(&mut s, Action::Light(Reading { lux: 1.0, source: Source::Clock }))));
+    update(&mut s, Action::SetBacklight(true));
+    assert!(touches(&update(&mut s, Action::BacklightWas(Ok(0.8)))));
+    let fx = update(&mut s, Action::SetBacklight(false));
+    assert!(fx.iter().any(|e| matches!(e, Effect::SetBacklight(v) if *v == 0.8)));
+}
+
+#[test]
+fn going_past_either_end_stays_in_the_book() {
+    let mut s = with_book(&[A, B]);
+    for cmd in [Cmd::PrevPage, Cmd::LastPage, Cmd::NextPage, Cmd::NextPage] {
+        update(&mut s, Action::Cmd(cmd));
+        assert!(s.book.as_ref().unwrap().page < 2);
+    }
+    assert_eq!(s.book.as_ref().unwrap().page, 1);
+}
+
+#[test]
+fn unfence_only_removes_a_fence_around_everything() {
+    use txtpromto::runtime::unfence;
+    assert_eq!(unfence("```markdown\n# Hi\n```"), "# Hi");
+    assert_eq!(unfence("```\na\n```\ntext\n```\nb\n```"), "```\na\n```\ntext\n```\nb\n```");
+}
+
+#[test]
+fn empty_flow_pages_are_harmless() {
+    let mut s = state();
+    let book = Book {
+        path: "/x/e.md".into(),
+        key: "e".into(),
+        title: "e".into(),
+        kind: Kind::Flow,
+        sizes: vec![],
+        flow: vec![Arc::new(flow::from_markdown(""))],
+        outline: vec![],
+    };
+    update(&mut s, Action::OpenPath("/x/e.md".into()));
+    update(&mut s, Action::Opened("/x/e.md".into(), Ok((Box::new(book), BookMemory { page: 99, ..Default::default() }))));
+    update(&mut s, Action::Assist("summary".into()));
+    update(&mut s, Action::ExportText);
+    assert_eq!(s.book.as_ref().unwrap().page, 0);
+}

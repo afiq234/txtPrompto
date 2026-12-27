@@ -1,0 +1,57 @@
+# paper and ink recolour the page itself, including PDF pages.
+
+[[row]]
+id = "daylight"
+name = "Daylight"
+dark = false
+bg = "#f4f4f5"
+panel = "#fafafa"
+raised = "#ffffff"
+border = "#e4e4e7"
+text = "#18181b"
+muted = "#6b6b74"
+accent = "#2f6feb"
+paper = "#ffffff"
+ink = "#111113"
+
+[[row]]
+id = "paper"
+name = "Paper"
+dark = false
+bg = "#e9e2d3"
+panel = "#f1ebde"
+raised = "#f8f4ea"
+border = "#d8cfbc"
+text = "#33291c"
+muted = "#746752"
+accent = "#9a5b1f"
+paper = "#f7f0e0"
+ink = "#2e2417"
+
+[[row]]
+id = "dusk"
+name = "Dusk"
+dark = true
+bg = "#1b1c20"
+panel = "#212227"
+raised = "#2a2b31"
+border = "#36373e"
+text = "#e4e4e7"
+muted = "#9d9ea8"
+accent = "#7aa5f8"
+paper = "#26272c"
+ink = "#dcdce0"
+
+[[row]]
+id = "midnight"
+name = "Midnight"
+dark = true
+bg = "#09090b"
+panel = "#0e0e11"
+raised = "#18181b"
+border = "#27272a"
+text = "#ececef"
+muted = "#8e8e98"
+accent = "#6d9cf5"
+paper = "#101012"
+ink = "#c9c9ce"

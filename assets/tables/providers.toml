@@ -1,0 +1,96 @@
+# Where answers come from. Each row is one choice in the model picker.
+#
+# transport:
+#   claude-cli      Claude Code, already signed in on this machine
+#   codex           Codex app-server (JSON-RPC over stdio)
+#   acp             any Agent Client Protocol agent, such as Grok
+#   anthropic-http  Anthropic Messages API
+#   openai-http     any OpenAI-compatible /chat/completions server, local or remote
+#
+# The CLI rows use the sign-in you already have. Their args switch tools off:
+# the text of a book is untrusted, and a reader has no reason to run commands.
+
+[[row]]
+id = "claude"
+name = "Claude"
+transport = "claude-cli"
+command = "claude"
+models = ["opus", "sonnet", "haiku", "fable"]
+vision = true
+setup = "Install Claude Code, then run: claude auth login"
+
+[[row]]
+id = "codex"
+name = "GPT (Codex)"
+transport = "codex"
+command = "codex"
+args = [
+  "-c", "features.shell_tool=false",
+  "-c", "features.unified_exec=false",
+  "-c", "features.apps=false",
+  "-c", "features.plugins=false",
+  "-c", "features.browser_use=false",
+  "-c", "features.computer_use=false",
+  "-c", "features.image_generation=false",
+  "-c", "web_search=\"disabled\"",
+  "app-server",
+]
+vision = true
+setup = "Install Codex (npm i -g @openai/codex), then run: codex login"
+
+[[row]]
+id = "grok"
+name = "Grok"
+transport = "acp"
+command = "grok"
+args = ["--no-auto-update", "--disable-web-search", "--tools", "", "agent", "--no-leader", "stdio"]
+vision = true
+setup = "Install Grok (npm i -g @xai-official/grok), then run: grok login"
+
+[[row]]
+id = "ollama"
+name = "Ollama"
+transport = "openai-http"
+base_url = "http://localhost:11434/v1"
+local = true
+vision = true
+context_chars = 9000
+setup = "Start Ollama, then pull a model: ollama pull qwen3-vl"
+
+[[row]]
+id = "lmstudio"
+name = "LM Studio"
+transport = "openai-http"
+base_url = "http://localhost:1234/v1"
+local = true
+vision = true
+context_chars = 9000
+setup = "Open LM Studio and start its local server"
+
+[[row]]
+id = "anthropic-api"
+name = "Claude API"
+transport = "anthropic-http"
+base_url = "https://api.anthropic.com/v1"
+key_env = "ANTHROPIC_API_KEY"
+models = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+vision = true
+setup = "Run: ant auth login (or set ANTHROPIC_API_KEY)"
+
+[[row]]
+id = "openai-api"
+name = "OpenAI API"
+transport = "openai-http"
+base_url = "https://api.openai.com/v1"
+key_env = "OPENAI_API_KEY"
+vision = true
+setup = "Set OPENAI_API_KEY"
+
+[[row]]
+id = "xai-api"
+name = "xAI API"
+transport = "openai-http"
+base_url = "https://api.x.ai/v1"
+key_env = "XAI_API_KEY"
+vision = true
+setup = "Set XAI_API_KEY"
