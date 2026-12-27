@@ -12,7 +12,11 @@ use crate::{
     ai::Status,
     color::Rgb,
     data::{Tables, Theme},
-    doc::{Book, FlowPage, Kind, PageText, flow},
+    doc::{
+        Book, FlowPage, Kind, PageText, bands,
+        edit::{Edit, Look, Patch},
+        flow,
+    },
     light::LightState,
 };
 
@@ -99,8 +103,54 @@ impl Selection {
     }
 }
 
+/// What a form will do when it is applied.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FormFor {
+    /// Change these characters of a page.
+    Passage { page: usize, range: std::ops::Range<usize> },
+    /// Write new text here.
+    Spot { page: usize, at: [f32; 2] },
+    /// Comment on these places.
+    Comment(Vec<Patch>),
+}
+
+/// The small window for typing into a PDF.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Form {
+    pub what: FormFor,
+    pub text: String,
+    pub look: Look,
+    /// The text as it was, to tell what really changed.
+    pub was: String,
+    /// How it was set. `None` until the engine has looked.
+    pub base: Option<Look>,
+}
+
+pub const MARK_COLORS: [[u8; 3]; 5] =
+    [[255, 214, 0], [120, 220, 100], [90, 180, 255], [255, 130, 180], [235, 60, 50]];
+
+/// Changes to the open PDF. They live in a copy; the original stays as it is.
+#[derive(Default)]
+pub struct Editing {
+    pub bar: bool,
+    pub edits: Vec<Edit>,
+    pub undone: Vec<Edit>,
+    /// Edits as they were before the ones now being made, if any are.
+    pub waiting: Option<(Vec<Edit>, Vec<Edit>)>,
+    /// Counts up with every change asked for, and the one now showing.
+    pub rev: u64,
+    pub shown: u64,
+    pub form: Option<Form>,
+    /// The next click on a page places new text.
+    pub placing: bool,
+    pub color: usize,
+    pub copy: Option<PathBuf>,
+    pub saved: bool,
+}
+
 pub struct OpenBook {
     pub info: Book,
+    pub edit: Editing,
     pub texts: Vec<Option<Arc<PageText>>>,
     /// Text-face pages, laid out as blocks, made when first shown.
     pub flow: HashMap<usize, Arc<FlowPage>>,
@@ -166,6 +216,34 @@ impl OpenBook {
         }
         let text = crate::doc::unwrap_lines(&out);
         (!text.trim().is_empty()).then(|| text.trim().to_owned())
+    }
+
+    /// The selected characters if they are on one page, without blank ends.
+    pub fn selected_range(&self) -> Option<(usize, std::ops::Range<usize>)> {
+        let sel = self.selection?;
+        let (a, b) = sel.ordered();
+        let chars = &self.texts.get(a.0)?.as_ref()?.chars;
+        let mut range = sel.on_page(a.0, chars.len()).filter(|_| a.0 == b.0)?;
+        while !range.is_empty() && chars[range.start].is_whitespace() {
+            range.start += 1;
+        }
+        while !range.is_empty() && chars[range.end - 1].is_whitespace() {
+            range.end -= 1;
+        }
+        (!range.is_empty()).then_some((a.0, range))
+    }
+
+    /// Where the selection lies, line by line.
+    pub fn selected_patches(&self) -> Vec<Patch> {
+        let Some(sel) = self.selection else { return Vec::new() };
+        let (a, b) = sel.ordered();
+        (a.0..=b.0)
+            .filter_map(|page| {
+                let text = self.texts.get(page)?.as_ref()?;
+                let boxes = bands(&text.boxes[sel.on_page(page, text.chars.len())?]);
+                (!boxes.is_empty()).then_some((page, boxes))
+            })
+            .collect()
     }
 
     /// Best text we hold for a page: a transcription, else the text layer.

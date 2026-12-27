@@ -9,6 +9,7 @@ edition = "2024"
 [dependencies]
 base64 = "0.23.1"
 dirs = "7.0.0"
+fontdb = "0.23"
 futures = "0.3"
 gpui-kit = "1"
 htmd = "0.8.1"

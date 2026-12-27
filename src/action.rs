@@ -6,10 +6,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ai::{AiEvent, Status},
-    doc::{Book, PageText},
+    doc::{
+        Book, PageText,
+        edit::{Edit, Look},
+        engine::Edited,
+    },
     light::Reading,
     color::Rgb,
-    state::{BookMemory, Loading, Mode, Selection, Zoom},
+    state::{BookMemory, Form, Loading, Mode, Selection, Zoom},
 };
 
 /// Commands with no arguments: what a key or a toolbar button can trigger.
@@ -51,6 +55,22 @@ pub enum Cmd {
     Shortcuts,
     About,
     Escape,
+
+    // Editing a PDF
+    ToggleEdit,
+    EditText,
+    DeleteText,
+    AddText,
+    Highlight,
+    Underline,
+    Strikeout,
+    Comment,
+    ClearMarks,
+    RotateLeft,
+    RotateRight,
+    Undo,
+    Redo,
+    SaveCopyAs,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +96,18 @@ pub enum Action {
     Select(Option<Selection>),
     Search(String),
     ShowTab(crate::state::Tab),
+
+    // Editing
+    /// Where new text goes: a page, and a point on it.
+    PlaceText(usize, [f32; 2]),
+    Form(Form),
+    ApplyForm,
+    CancelForm,
+    MarkColor([u8; 3]),
+    Edited(String, u64, Result<Box<Edited>, String>),
+    Look(String, Look),
+    SaveCopyTo(PathBuf),
+    Saved(String, Result<PathBuf, String>),
 
     // Assistant
     Assist(String),
@@ -144,6 +176,11 @@ pub enum Effect {
     PickFile,
     Load(PathBuf),
     CloseBook,
+    Edit { rev: u64, edits: Vec<Edit> },
+    /// Find out how the text at a character of a page is set.
+    Look(usize, usize),
+    PickCopy(PathBuf),
+    SaveCopy(PathBuf),
     Ask { job: u64, request: crate::ai::Request, page_image: Option<usize> },
     Transcribe { job: u64, page: usize, request: crate::ai::Request },
     Cancel(u64),

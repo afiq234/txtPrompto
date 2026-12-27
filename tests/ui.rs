@@ -796,3 +796,161 @@ fn a_narrow_window_shows_one_at_a_time() {
     ui.act(Action::Cmd(Cmd::ToggleAssistant));
     assert!(ui.shows("Generate") && ui.shows("Page"));
 }
+
+// Editing a PDF
+
+/// Open a private copy of a fixture, as the edited copy appears beside it.
+fn open_own(ui: &mut Ui, test: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("txtpromto-ui-{}-{test}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tides.pdf");
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tides.pdf"), &path).unwrap();
+    // An absolute path replaces the folder it is joined to.
+    ui.open(path.to_str().unwrap());
+    dir
+}
+
+impl Ui {
+    fn words(&mut self, page: usize) -> String {
+        self.read(|s| s.book.as_ref().unwrap().texts[page].as_ref().unwrap().chars.iter().collect())
+    }
+
+    /// Drag over some words on the page.
+    fn mark_out(&mut self, page: usize, words: &str) {
+        let text = self.read(|s| s.book.as_ref().unwrap().texts[page].as_ref().unwrap().clone());
+        let range = txtpromto::doc::find(&text.chars, words)[0].clone();
+        let shell = self.shell.clone();
+        let (a, z) = self.cx.update(|cx| {
+            let reader = shell.read(cx).reader.read(cx);
+            let at = |i: usize| reader.place_of(page, text.boxes[i]).unwrap();
+            (at(range.start), at(range.end - 1))
+        });
+        self.drag(point(a.left() + px(0.5), a.center().y), point(z.right() - px(0.5), z.center().y));
+        assert_eq!(self.selected(), words);
+    }
+
+    fn edit_done(&mut self) {
+        self.until("the edit", |ui| ui.read(|s| {
+            let e = &s.book.as_ref().unwrap().edit;
+            e.waiting.is_none() && e.saved
+        }));
+        self.until("the new picture", |ui| {
+            let shell = ui.shell.clone();
+            let shown = ui.read(|s| s.book.as_ref().unwrap().edit.shown);
+            ui.cx.update(|cx| shell.read(cx).reader.read(cx).picture_rev(0)) == Some(shown)
+        });
+        self.settle();
+    }
+}
+
+#[test]
+fn text_in_a_pdf_can_be_changed() {
+    let mut ui = start("daylight", |_, _| {});
+    let dir = open_own(&mut ui, "text");
+    let original = std::fs::read(dir.join("tides.pdf")).unwrap();
+    ui.mark_out(0, "tidal clock does");
+    ui.shot("edit-tools");
+    ui.click("Edit Text");
+    ui.until("the look of the text", |ui| {
+        ui.read(|s| s.book.as_ref().unwrap().edit.form.as_ref().is_some_and(|f| f.base.is_some()))
+    });
+    ui.shot("edit-form");
+    // The box has the keyboard, with the words in it.
+    ui.press("ctrl-a");
+    ui.type_in("water clock does");
+    ui.press("ctrl-enter");
+    ui.edit_done();
+    assert!(ui.words(0).contains("A water clock does not"), "{}", ui.words(0));
+    assert!(ui.read(|s| s.notice.clone()).unwrap().contains("tides (edited).pdf"));
+    ui.shot("edit-applied");
+    assert_eq!(std::fs::read(dir.join("tides.pdf")).unwrap(), original);
+    assert!(dir.join("tides (edited).pdf").exists());
+
+    // The keys belong to the page again.
+    ui.press("ctrl-z");
+    ui.edit_done();
+    assert!(ui.words(0).contains("A tidal clock"), "{}", ui.words(0));
+    ui.press("ctrl-y");
+    ui.edit_done();
+    assert!(ui.words(0).contains("A water clock"));
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn the_font_and_size_of_chosen_words_can_be_changed() {
+    let mut ui = start("dusk", |_, _| {});
+    let dir = open_own(&mut ui, "font");
+    ui.mark_out(0, "tidal clock does");
+    ui.press("f2");
+    ui.until("the look of the text", |ui| {
+        ui.read(|s| s.book.as_ref().unwrap().edit.form.as_ref().is_some_and(|f| f.base.is_some()))
+    });
+    let size = |ui: &mut Ui| ui.read(|s| s.book.as_ref().unwrap().edit.form.as_ref().unwrap().look.size);
+    let before = size(&mut ui);
+    ui.click("Bold");
+    ui.click("Red text");
+    ui.click("Font");
+    ui.shot("edit-fonts");
+    ui.type_in("Mono");
+    ui.shot("edit-fonts-found");
+    ui.press("enter");
+    ui.shot("edit-form-style");
+    let look = ui.read(|s| s.book.as_ref().unwrap().edit.form.as_ref().unwrap().look);
+    assert!(look.bold && look.color == [200, 30, 30] && look.family != txtpromto::doc::edit::Family::Own, "{look:?}");
+    ui.click("Font size");
+    ui.press("ctrl-a");
+    ui.type_in("18");
+    assert_eq!(size(&mut ui), 18.0, "it was {before}");
+    ui.click("Apply");
+    ui.edit_done();
+    ui.shot("edit-font-applied");
+    let boxes = ui.read(|s| s.book.as_ref().unwrap().texts[0].as_ref().unwrap().clone());
+    let at = |w: &str| boxes.boxes[txtpromto::doc::find(&boxes.chars, w)[0].start];
+    let (new, old) = (at("tidal"), at("Sailors"));
+    assert!(new[3] - new[1] > (old[3] - old[1]) * 1.2, "{new:?} {old:?}");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn marks_comments_and_new_text_from_the_bar() {
+    let mut ui = start("paper", |_, _| {});
+    let dir = open_own(&mut ui, "marks");
+    ui.press("ctrl-shift-e");
+    assert!(ui.shows("Close the editing tools"));
+    ui.click("Mark in green");
+    ui.mark_out(0, "tidal clock does");
+    ui.press("ctrl-shift-h");
+    ui.edit_done();
+    ui.mark_out(0, "Sailors");
+    ui.press("ctrl-shift-m");
+    ui.shot("edit-comment-form");
+    ui.type_in("Which sailors?");
+    ui.click("Add");
+    ui.edit_done();
+    assert_eq!(ui.read(|s| s.book.as_ref().unwrap().texts[0].as_ref().unwrap().notes.len()), 1);
+    assert!(ui.shows("Which sailors?"));
+
+    ui.press("ctrl-shift-t");
+    ui.shot("edit-placing");
+    let shell = ui.shell.clone();
+    let spot = ui.cx.update(|cx| shell.read(cx).reader.read(cx).place_of(0, [60.0, 260.0, 61.0, 261.0]).unwrap());
+    ui.click_at(spot.origin);
+    ui.type_in("A line of my own");
+    ui.shot("edit-new-text");
+    ui.press("ctrl-enter");
+    ui.edit_done();
+    ui.shot("edit-marks-and-text");
+    assert!(ui.words(0).contains("A line of my own"), "{}", ui.words(0));
+
+    ui.click("Turn Page Right");
+    ui.edit_done();
+    assert_eq!(ui.read(|s| s.book.as_ref().unwrap().info.sizes[0]), [595.0, 420.0]);
+    ui.shot("edit-turned");
+
+    // Escape puts the form away and nothing is written.
+    ui.press("ctrl-shift-t");
+    ui.press("escape");
+    assert!(!ui.read(|s| s.book.as_ref().unwrap().edit.placing));
+    std::fs::remove_dir_all(dir).ok();
+}

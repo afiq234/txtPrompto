@@ -93,21 +93,6 @@ impl Stack {
     }
 }
 
-/// Merge character boxes into one band per line.
-pub fn bands(boxes: &[[f32; 4]]) -> Vec<[f32; 4]> {
-    let mut out: Vec<[f32; 4]> = Vec::new();
-    for b in boxes.iter().filter(|b| b[2] > b[0] && b[3] > b[1]) {
-        let mid = (b[1] + b[3]) / 2.0;
-        match out.last_mut() {
-            Some(l) if mid > l[1] && mid < l[3] && b[0] < l[2] + 40.0 && b[2] > l[0] => {
-                *l = [l[0].min(b[0]), l[1].min(b[1]), l[2].max(b[2]), l[3].max(b[3])];
-            }
-            _ => out.push(*b),
-        }
-    }
-    out
-}
-
 /// The gap between characters closest to a point. Unless `near`, the point
 /// has to be on or beside some text.
 pub fn nearest(text: &PageText, x: f32, y: f32, near: bool) -> Option<usize> {

@@ -8,10 +8,14 @@ use crate::{
     action::{Action, Cmd, Effect, HostRequest, Preference, Scope},
     ai::{AiEvent, Request, Turn},
     data::{Assist, Context},
-    doc::{self, Kind},
+    doc::{
+        self, Kind,
+        edit::{Edit, Look, Mark, Restyle},
+    },
     light,
     state::{
-        Chat, Dialog, Face, Hit, Message, Mode, OpenBook, Queue, Recent, Role, Selection, Settings, State, Tab, Transcript, Zoom,
+        Chat, Dialog, Editing, Face, Form, FormFor, Hit, MARK_COLORS, Message, Mode, OpenBook, Queue, Recent, Role,
+        Selection, Settings, State, Tab, Transcript, Zoom,
     },
 };
 
@@ -68,6 +72,7 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
                             Kind::Flow => Vec::new(),
                         },
                         info: *book,
+                        edit: Editing::default(),
                         flow: Default::default(),
                         page,
                         jump: Some(page),
@@ -126,21 +131,102 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
         }
         Action::Search(query) => {
             s.query = query;
-            s.hits.clear();
-            if let Some(b) = s.book.as_mut().filter(|_| s.query.trim().chars().count() > 1) {
-                for page in 0..b.info.len() {
-                    s.hits.extend(hits_on(b, page, &s.query));
-                    if s.hits.len() >= MAX_HITS {
-                        s.hits.truncate(MAX_HITS);
-                        break;
-                    }
-                }
-            }
+            search(s);
         }
         Action::ShowTab(tab) => {
             s.tab = tab;
             s.settings.sidebar_open = true;
         }
+
+        Action::PlaceText(page, at) => {
+            if let Some(b) = s.book.as_mut().filter(|b| b.edit.placing) {
+                b.edit.placing = false;
+                b.selection = None;
+                b.edit.form = Some(Form {
+                    what: FormFor::Spot { page, at },
+                    text: String::new(),
+                    was: String::new(),
+                    look: Look::default(),
+                    base: None,
+                });
+            }
+        }
+        Action::Form(form) => {
+            if let Some(b) = s.book.as_mut().filter(|b| b.edit.form.is_some()) {
+                b.edit.form = Some(form);
+            }
+        }
+        Action::CancelForm => {
+            if let Some(b) = &mut s.book {
+                b.edit.form = None;
+            }
+        }
+        Action::ApplyForm => apply_form(s, &mut fx),
+        Action::MarkColor(color) => {
+            if let Some(b) = &mut s.book {
+                b.edit.color = MARK_COLORS.iter().position(|c| *c == color).unwrap_or(0);
+            }
+        }
+        Action::Look(key, look) => {
+            if let Some(form) = s.book.as_mut().filter(|b| b.info.key == key).and_then(|b| b.edit.form.as_mut())
+                && matches!(form.what, FormFor::Passage { .. })
+                && form.base.is_none()
+            {
+                form.base = Some(look);
+                form.look = look;
+            }
+        }
+        Action::Edited(key, rev, result) => {
+            let Some(b) = s.book.as_mut().filter(|b| b.info.key == key && b.edit.rev == rev) else { return fx };
+            let before = b.edit.waiting.take();
+            match result {
+                Ok(e) => {
+                    b.edit.shown = rev;
+                    b.edit.saved = false;
+                    b.info.sizes = e.sizes;
+                    b.selection = None;
+                    for (page, text) in e.texts {
+                        b.flow.remove(&page);
+                        if let Some(slot) = b.texts.get_mut(page) {
+                            *slot = Some(Arc::new(text));
+                        }
+                    }
+                    if e.remark.is_some() {
+                        s.notice = e.remark;
+                    }
+                    search(s);
+                }
+                Err(e) => {
+                    if let Some((edits, undone)) = before {
+                        b.edit.edits = edits;
+                        b.edit.undone = undone;
+                    }
+                    s.notice = Some(e);
+                }
+            }
+        }
+        Action::SaveCopyTo(path) => fx.push(Effect::SaveCopy(path)),
+        Action::Saved(key, result) => match result {
+            Ok(path) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                if let Some(b) = s.book.as_mut().filter(|b| b.info.key == key) {
+                    b.edit.saved = true;
+                    if b.edit.copy.replace(path.clone()).as_ref() != Some(&path) && s.notice.is_none() {
+                        s.notice = Some(format!("Your changes are kept in \u{201c}{name}\u{201d}. The original file stays as it was."));
+                    }
+                }
+                if !s.settings.recent.iter().any(|r| r.path == path) {
+                    let page = s.settings.recent.first().map_or(0, |r| r.page);
+                    let pages = s.settings.recent.first().map_or(1, |r| r.pages);
+                    let title = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    let at = s.settings.recent.len().min(1);
+                    s.settings.recent.insert(at, Recent { path, title, page, pages });
+                    s.settings.recent.truncate(12);
+                    fx.push(Effect::SaveSettings);
+                }
+            }
+            Err(e) => s.notice = Some(e),
+        },
 
         Action::Assist(id) => {
             if let Some(assist) = s.tables.assist(&id).cloned() {
@@ -388,6 +474,8 @@ fn command(s: &mut State, cmd: Cmd, fx: &mut Vec<Effect>) {
             if let Some(b) = s.book.as_mut().filter(|b| b.info.kind == Kind::Paged) {
                 b.face = if b.face == Face::Pages { Face::Text } else { Face::Pages };
                 b.selection = None;
+                b.edit.form = None;
+                b.edit.placing = false;
                 b.jump = Some(b.page);
             }
         }
@@ -446,10 +534,169 @@ fn command(s: &mut State, cmd: Cmd, fx: &mut Vec<Effect>) {
         Cmd::About => s.dialog = Some(Dialog::About),
         Cmd::Escape => {
             if s.dialog.take().is_some() {
-            } else if s.book.as_ref().is_some_and(|b| b.selection.is_some()) {
-                s.book.as_mut().unwrap().selection = None;
+            } else if let Some(b) = s.book.as_mut().filter(|b| b.edit.form.is_some() || b.edit.placing) {
+                b.edit.form = None;
+                b.edit.placing = false;
+            } else if let Some(b) = s.book.as_mut().filter(|b| b.selection.is_some()) {
+                b.selection = None;
             } else {
                 leave_focus(s, fx);
+            }
+        }
+        _ => edit_command(s, cmd, fx),
+    }
+}
+
+fn edit_command(s: &mut State, cmd: Cmd, fx: &mut Vec<Effect>) {
+    let Some(b) = &mut s.book else { return };
+    // Keys that do nothing here should stay silent.
+    let quiet = matches!(cmd, Cmd::DeleteText | Cmd::Undo | Cmd::Redo | Cmd::EditText);
+    if !b.info.pdf || b.face == Face::Text {
+        if !quiet {
+            let why = if b.info.pdf { "Go back to the original pages to edit them." } else { "Only PDF files can be edited." };
+            s.notice = Some(why.into());
+        }
+        return;
+    }
+    let color = MARK_COLORS[b.edit.color.min(MARK_COLORS.len() - 1)];
+    let mark = |kind, on| Edit::Mark { kind, color, on, note: String::new() };
+    match cmd {
+        Cmd::ToggleEdit => {
+            b.edit.bar = !b.edit.bar;
+            b.edit.placing = false;
+            return;
+        }
+        Cmd::AddText => {
+            b.edit.bar = true;
+            b.edit.placing = !b.edit.placing;
+            b.edit.form = None;
+            b.selection = None;
+            return;
+        }
+        Cmd::RotateLeft | Cmd::RotateRight => {
+            let edit = Edit::Rotate { page: b.page, clockwise: cmd == Cmd::RotateRight };
+            return commit(s, edit, fx);
+        }
+        Cmd::Undo | Cmd::Redo => {
+            if b.edit.waiting.is_some() || b.edit.form.is_some() {
+                return;
+            }
+            let before = (b.edit.edits.clone(), b.edit.undone.clone());
+            let e = &mut b.edit;
+            let (from, to) = if cmd == Cmd::Undo { (&mut e.edits, &mut e.undone) } else { (&mut e.undone, &mut e.edits) };
+            if let Some(last) = from.pop() {
+                to.push(last);
+                send_edits(b, before, fx);
+            }
+            return;
+        }
+        Cmd::SaveCopyAs => {
+            let near = b.edit.copy.clone().unwrap_or_else(|| {
+                let stem = b.info.path.file_stem().unwrap_or_default().to_string_lossy();
+                b.info.path.with_file_name(format!("{stem} (edited).pdf"))
+            });
+            fx.push(Effect::PickCopy(near));
+            return;
+        }
+        _ => {}
+    }
+
+    // The rest works on the selection.
+    let on = b.selected_patches();
+    if on.is_empty() {
+        if !quiet {
+            s.notice = Some("Select some text on the page first.".into());
+        }
+        return;
+    }
+    let one_page = b.selected_range();
+    match cmd {
+        Cmd::Highlight => commit(s, mark(Mark::Highlight, on), fx),
+        Cmd::Underline => commit(s, mark(Mark::Underline, on), fx),
+        Cmd::Strikeout => commit(s, mark(Mark::Strikeout, on), fx),
+        Cmd::ClearMarks => commit(s, Edit::Unmark { on }, fx),
+        Cmd::Comment => {
+            b.edit.form = Some(Form {
+                what: FormFor::Comment(on),
+                text: String::new(),
+                was: String::new(),
+                look: Look::default(),
+                base: None,
+            });
+        }
+        Cmd::EditText | Cmd::DeleteText => {
+            let Some((page, range)) = one_page else {
+                s.notice = Some("Text can be changed on one page at a time. Select less.".into());
+                return;
+            };
+            if cmd == Cmd::DeleteText {
+                return commit(s, Edit::Retype { page, range, text: String::new(), style: Restyle::default() }, fx);
+            }
+            let was: String = b.texts[page].as_ref().map_or(String::new(), |t| t.chars[range.clone()].iter().collect());
+            fx.push(Effect::Look(page, range.start));
+            b.edit.form = Some(Form {
+                what: FormFor::Passage { page, range },
+                text: was.clone(),
+                was,
+                look: Look::default(),
+                base: None,
+            });
+        }
+        _ => {}
+    }
+}
+
+fn apply_form(s: &mut State, fx: &mut Vec<Effect>) {
+    let Some(b) = &mut s.book else { return };
+    if b.edit.waiting.is_some() {
+        return;
+    }
+    let Some(form) = b.edit.form.take() else { return };
+    let empty = form.text.trim().is_empty();
+    let color = MARK_COLORS[b.edit.color.min(MARK_COLORS.len() - 1)];
+    let edit = match form.what {
+        FormFor::Passage { page, range } => {
+            let style = form.base.map_or(Restyle::default(), |base| Restyle::between(&base, &form.look));
+            if form.text == form.was && style.is_empty() {
+                return;
+            }
+            Edit::Retype { page, range, text: if empty { String::new() } else { form.text }, style }
+        }
+        FormFor::Spot { .. } | FormFor::Comment(_) if empty => return,
+        FormFor::Spot { page, at } => Edit::Write { page, at, text: form.text, look: form.look },
+        FormFor::Comment(on) => Edit::Mark { kind: Mark::Highlight, color, on, note: form.text.trim().to_owned() },
+    };
+    commit(s, edit, fx);
+}
+
+fn commit(s: &mut State, edit: Edit, fx: &mut Vec<Effect>) {
+    let Some(b) = &mut s.book else { return };
+    // Positions in the text count from the last change, so wait for it.
+    if b.edit.waiting.is_some() {
+        s.notice = Some("Still making the last change. Try again in a moment.".into());
+        return;
+    }
+    let before = (b.edit.edits.clone(), std::mem::take(&mut b.edit.undone));
+    b.edit.edits.push(edit);
+    b.edit.bar = true;
+    b.edit.form = None;
+    send_edits(b, before, fx);
+}
+
+fn send_edits(b: &mut OpenBook, before: (Vec<Edit>, Vec<Edit>), fx: &mut Vec<Effect>) {
+    b.edit.waiting = Some(before);
+    b.edit.rev += 1;
+    fx.push(Effect::Edit { rev: b.edit.rev, edits: b.edit.edits.clone() });
+}
+
+fn search(s: &mut State) {
+    s.hits.clear();
+    if let Some(b) = s.book.as_mut().filter(|_| s.query.trim().chars().count() > 1) {
+        for page in 0..b.info.len() {
+            s.hits.extend(hits_on(b, page, &s.query));
+            if s.hits.len() >= MAX_HITS {
+                s.hits.truncate(MAX_HITS);
+                break;
             }
         }
     }

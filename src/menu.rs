@@ -106,11 +106,11 @@ fn entries(s: &State, name: &str, typing: bool) -> Vec<Entry> {
     };
     match name {
         "-" => vec![Entry::Separator],
-        "undo" => edit("Undo", Edit::Undo),
-        "redo" => edit("Redo", Edit::Redo),
+        "undo" if typing => edit("Undo", Edit::Undo),
+        "redo" if typing => edit("Redo", Edit::Redo),
         "cut" => edit("Cut", Edit::Cut),
         "paste" => edit("Paste", Edit::Paste),
-        // These two work on the book as well.
+        // These work on the book as well, as undo and redo do.
         "copy" if typing => edit("Copy", Edit::Copy),
         "select-all" if typing => edit("Select All", Edit::SelectAll),
         "select-all" => vec![item("Select All", Run::Cmd(Cmd::SelectPage), Cmd::SelectPage.enabled(s), false)],
