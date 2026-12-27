@@ -43,6 +43,7 @@ pub enum Cmd {
     TranscribePage,
     TranscribeBook,
     StopTranscribing,
+    Roadmap,
     Copy,
     SelectPage,
     ClearSelection,
@@ -159,6 +160,8 @@ pub enum HostRequest {
     FocusComposer,
     FocusSearch,
     FocusPageBox,
+    /// Open the roadmap tab, or change between it and the book.
+    Roadmap,
     Fullscreen(bool),
     OpenFolder(PathBuf),
     Quit,

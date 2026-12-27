@@ -159,5 +159,6 @@ impl Render for Toolbar {
             .child(button(Cmd::ZoomIn, "plus"))
             .child(gap())
             .child(button(Cmd::FocusMode, "maximize"))
+            .child(button(Cmd::Roadmap, "wand-sparkles").text_color(p.accent))
     }
 }

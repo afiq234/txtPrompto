@@ -40,6 +40,7 @@ impl Cmd {
         Self::TranscribePage,
         Self::TranscribeBook,
         Self::StopTranscribing,
+        Self::Roadmap,
         Self::CommandPalette,
         Self::Shortcuts,
         Self::About,
@@ -76,6 +77,7 @@ impl Cmd {
             Self::TranscribePage => "Transcribe This Page",
             Self::TranscribeBook => "Transcribe Remaining Pages",
             Self::StopTranscribing => "Stop Transcribing",
+            Self::Roadmap => "Roadmap",
             Self::Copy => "Copy",
             Self::SelectPage => "Select Page",
             Self::ClearSelection => "Clear Selection",
@@ -97,6 +99,7 @@ impl Cmd {
             | Self::ZoomOut
             | Self::Find
             | Self::ToggleSidebar
+            | Self::Roadmap
             | Self::SelectPage => book.is_some(),
             Self::NextPage | Self::LastPage => book.is_some_and(|b| b.page + 1 < b.info.len()),
             Self::PrevPage | Self::FirstPage => book.is_some_and(|b| b.page > 0),

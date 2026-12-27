@@ -35,6 +35,21 @@ like `OPENAI_API_KEY=...`. Make that file readable only by you.
 Except with Ollama and LM Studio, the page text or image you ask about goes to
 that provider.
 
+## Roadmaps
+
+The wand at the right end of the toolbar (Ctrl+M) opens a tab beside the book and
+draws a roadmap: what to learn first, and where it leads.
+
+- **Whole book** reads all of it. A book too long for one question is read in parts
+  first, and each part is one request to the model.
+- **Chapter** draws one chapter from the table of contents.
+- **Ask** draws what you describe, from the pages that say most about it.
+
+Drag to move, Ctrl+wheel to zoom, and click a topic to go to its page. The model you
+chose writes only the outline, as Mermaid text. The layout and the drawing are done on
+this computer, with no drawing service. With Ollama or LM Studio nothing leaves the
+computer at all. Finished maps are kept for each book.
+
 ## Settings
 
 Open them from the home screen, from File › Settings, or with Ctrl+, while reading.

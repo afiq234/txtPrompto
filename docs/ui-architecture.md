@@ -86,6 +86,21 @@ cargo run -p promto-kit --example gallery
 
 To use them elsewhere, depend on `promto-kit`, build a `Palette`, and `apply` it.
 
+## The roadmap stands apart
+
+`crates/roadmap` turns text into a map and does not depend on the app. One file,
+`src/ui/roadmap.rs`, connects the two.
+
+| If this is wrong | Look in | Try it alone |
+|---|---|---|
+| Which text is sent, or how it asks | `brief.rs`, `prompts/` | `cargo test -p promto-roadmap --no-default-features` |
+| An answer that is not understood | `mermaid.rs` | the same |
+| Topics overlap or sit oddly | `layout.rs` | the same |
+| Looks, dragging, zoom | `view/` | `cargo run -p promto-roadmap --example demo -- map.mmd` |
+| The tab, the model, saved maps | `src/ui/roadmap.rs` | `cargo test --test ui roadmap` |
+
+"Copy as Mermaid" in the app gives the text of a map, to save as `map.mmd` and look at in the demo.
+
 ## What the separation buys
 
 **The menus exist once.** `assets/tables/menus.toml` lists them, `src/menu.rs`

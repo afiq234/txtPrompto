@@ -13,6 +13,7 @@
 "ctrl+shift+j" = "widen-assistant"
 "ctrl+l" = "focus-composer"
 "ctrl+n" = "new-chat"
+"ctrl+m" = "roadmap"
 "ctrl+t" = "toggle-text"
 "ctrl+c" = "copy"
 "ctrl+=" = "zoom-in"
