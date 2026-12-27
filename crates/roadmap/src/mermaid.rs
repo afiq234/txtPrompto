@@ -75,6 +75,9 @@ struct Link {
     arrow: bool,
 }
 
+/// Where a statement starts, and each link with where it leads.
+type Chain = (Vec<Mention>, Vec<(Link, Vec<Mention>)>);
+
 #[derive(Default)]
 struct Reader {
     nodes: Vec<Node>,
@@ -120,7 +123,7 @@ impl Reader {
         self.groups.push(Group { id, title: plain(&title).join(" ") });
     }
 
-    fn add(&mut self, (first, rest): (Vec<Mention>, Vec<(Link, Vec<Mention>)>)) {
+    fn add(&mut self, (first, rest): Chain) {
         // A lone word outside a group is more likely chatter than a node.
         if rest.is_empty() && self.open.is_empty() && first.iter().all(|(_, label)| label.is_none()) {
             return;
@@ -203,7 +206,7 @@ impl Reader {
 }
 
 /// `a & b --> c -- why --> d`
-fn chain(s: &str) -> Option<(Vec<Mention>, Vec<(Link, Vec<Mention>)>)> {
+fn chain(s: &str) -> Option<Chain> {
     let mut cursor = Cursor(s);
     let first = cursor.mentions()?;
     let mut rest = Vec::new();
