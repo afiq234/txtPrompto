@@ -14,7 +14,7 @@ pub mod split;
 pub mod surface;
 pub mod text_block;
 
-pub use controls::{Row, SliderRow, SliderRowEvent, Swatch, chip, chip_on, icon, icon_button, primary};
+pub use controls::{Row, SliderRow, SliderRowEvent, Swatch, chip, chip_on, choice, icon, icon_button, primary};
 pub use loader::{Loader, Motion};
 pub use menu_bar::{BarItem, BarMenu, MenuBar};
 pub use palette::{ActivePalette, Palette};

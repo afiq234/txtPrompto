@@ -14,7 +14,7 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use promto_kit::{ActivePalette, EmptyState, Loader, Row, card, chip, icon, icon_button, quote};
+use promto_kit::{ActivePalette, EmptyState, Loader, Row, card, choice, icon, icon_button, quote};
 
 use super::{
     model::{AppModel, act, on_click},
@@ -125,21 +125,32 @@ impl Assistant {
             )
     }
 
-    fn welcome(&self, s: &State) -> impl IntoElement {
-        let text = if s.book.is_some() {
-            "Select anything you don't understand, or ask about the page."
-        } else {
-            "Open something to read, and ask about it here."
-        };
-        let assists = s.tables.assists.row.iter().filter(|a| s.book.is_some() && a.on.contains(&Place::Page));
-        div().size_full().flex().items_center().justify_center().child(EmptyState::new("", text).children(
-            assists.map(|a| {
-                let id = a.id.clone();
-                chip(SharedString::from(format!("page-{id}")), a.label.clone())
-                    .icon(icon(icon_name(&a.icon)))
-                    .on_click(on_click(&self.model, move || Action::Assist(id.clone())))
-            }),
-        ))
+    fn welcome(&self, s: &State, cx: &App) -> impl IntoElement {
+        let place = div().size_full().flex().items_center().justify_center();
+        if s.book.is_none() {
+            return place.child(EmptyState::new("", "Open something to read, and ask about it here."));
+        }
+        let assists = s.tables.assists.row.iter().filter(|a| a.on.contains(&Place::Page));
+        // One centred column: the words and the buttons share both edges.
+        place.p_4().child(
+            div()
+                .w_full()
+                .max_w(px(300.0))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .pb_2()
+                        .text_color(cx.palette().muted)
+                        .child("Select anything you don't understand, or ask about the page."),
+                )
+                .children(assists.map(|a| {
+                    let id = a.id.clone();
+                    choice(SharedString::from(format!("page-{id}")), icon(icon_name(&a.icon)), a.label.clone())
+                        .on_click(on_click(&self.model, move || Action::Assist(id.clone())))
+                })),
+        )
     }
 
     fn messages(&self, s: &State, cx: &App) -> impl IntoElement {
@@ -354,7 +365,7 @@ impl Render for Assistant {
         let cx = &*cx;
         let s = &self.model.read(cx).state;
         let body = if s.chat.messages.is_empty() {
-            self.welcome(s).into_any_element()
+            self.welcome(s, cx).into_any_element()
         } else {
             self.messages(s, cx).into_any_element()
         };
