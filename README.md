@@ -35,6 +35,13 @@ like `OPENAI_API_KEY=...`. Make that file readable only by you.
 Except with Ollama and LM Studio, the page text or image you ask about goes to
 that provider.
 
+## Sessions
+
+Each book keeps its conversations with the assistant. Starting a new one puts the
+last one away. The clock button at the top of the assistant lists them: choose one to
+carry on, or delete it. Lock a session to keep it as it is; asking something while it
+is open starts a new one.
+
 ## Roadmaps
 
 The wand at the right end of the toolbar (Ctrl+M) opens a roadmap beside the

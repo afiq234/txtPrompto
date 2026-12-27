@@ -72,7 +72,7 @@ impl Cmd {
             Self::Find => "Find in Book",
             Self::FocusMode => "Focus Mode",
             Self::FocusComposer => "Ask a Question",
-            Self::NewChat => "New Conversation",
+            Self::NewChat => "New Session",
             Self::StopAnswer => "Stop Answer",
             Self::TranscribePage => "Transcribe This Page",
             Self::TranscribeBook => "Transcribe Remaining Pages",

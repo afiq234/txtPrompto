@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gpui_kit::{
     component::{
-        Disableable, Sizable,
+        Disableable, Selectable, Sizable,
         button::{Button, ButtonVariants},
         input::{InputEvent, Textarea, TextareaState},
         popover::Popover,
@@ -24,7 +24,7 @@ use crate::{
     action::{Action, Cmd},
     command::hint,
     data::Place,
-    state::{Message, Role as Who, State},
+    state::{Message, Role as Who, State, session_title},
 };
 
 pub struct Assistant {
@@ -33,6 +33,10 @@ pub struct Assistant {
     scroll: ScrollHandle,
     models: ScrollHandle,
     models_open: bool,
+    sessions: ScrollHandle,
+    sessions_open: bool,
+    /// The past session whose delete button was pressed once.
+    deleting: Option<usize>,
     /// How much was said when last drawn, to follow new words.
     said: usize,
     /// Stands in for every picture an answer asks for.
@@ -62,6 +66,9 @@ impl Assistant {
             scroll: ScrollHandle::new(),
             models: ScrollHandle::new(),
             models_open: false,
+            sessions: ScrollHandle::new(),
+            sessions_open: false,
+            deleting: None,
             said: 0,
             blank,
             _subscriptions: subscriptions,
@@ -75,6 +82,7 @@ impl Assistant {
     fn follow(&mut self, model: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) {
         let s = &model.read(cx).state;
         let hint = match (&s.book, s.chat.messages.is_empty()) {
+            _ if s.chat.locked => "This session is locked. Asking starts a new one",
             (None, _) => "Ask anything",
             (Some(_), true) => "Ask about this page",
             (Some(_), false) => "Ask a follow-up",
@@ -100,7 +108,7 @@ impl Assistant {
         cx.notify();
     }
 
-    fn header(&self, s: &State) -> impl IntoElement {
+    fn header(&self, s: &State, cx: &Context<Self>) -> impl IntoElement {
         let model = &self.model;
         let (symbol, wide) = if s.assistant_wide {
             ("minimize-2", "Narrower (Ctrl+Shift+J)")
@@ -112,8 +120,20 @@ impl Assistant {
             .flex_none()
             .items_center()
             .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Assistant"))
+            .when(!s.chat.past.is_empty(), |el| el.child(self.history(cx)))
             .when(!s.chat.messages.is_empty(), |el| {
+                let locked = s.chat.locked;
+                let (symbol, lock) = if locked {
+                    ("lock", "Unlock this session")
+                } else {
+                    ("lock-open", "Lock this session so it stays as it is")
+                };
                 el.child(
+                    icon_button("lock-session", symbol, lock)
+                        .selected(locked)
+                        .on_click(on_click(model, move || Action::LockSession(!locked))),
+                )
+                .child(
                     icon_button("new-chat", "square-pen", hint(&s.tables, Cmd::NewChat))
                         .on_click(on_click(model, || Action::Cmd(Cmd::NewChat))),
                 )
@@ -123,6 +143,39 @@ impl Assistant {
                 icon_button("hide-assistant", "panel-right-close", "Hide the assistant (Ctrl+J)")
                     .on_click(on_click(model, || Action::Cmd(Cmd::ToggleAssistant))),
             )
+    }
+
+    fn history(&self, cx: &Context<Self>) -> impl IntoElement {
+        let (this, deleting) = (cx.entity(), self.deleting);
+        Popover::new("sessions")
+            .anchor(Anchor::TopRight)
+            .open(self.sessions_open)
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.sessions_open = *open;
+                this.deleting = None;
+                cx.notify();
+            }))
+            .trigger(icon_button("sessions-button", "rotate-ccw-clock", "Past sessions"))
+            .content(move |_, _, cx| session_list(&this, deleting, cx))
+    }
+
+    fn open_session(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.sessions_open = false;
+        // Show the end of it, wherever this one was scrolled to.
+        self.said = 0;
+        act(&self.model, Action::OpenSession(at), cx);
+        cx.notify();
+    }
+
+    fn delete_session(&mut self, at: usize, cx: &mut Context<Self>) {
+        // The first press only asks.
+        if self.deleting.take() == Some(at) {
+            act(&self.model, Action::DeleteSession(at), cx);
+            self.sessions_open &= !self.model.read(cx).state.chat.past.is_empty();
+        } else {
+            self.deleting = Some(at);
+        }
+        cx.notify();
     }
 
     fn welcome(&self, s: &State, cx: &App) -> impl IntoElement {
@@ -289,6 +342,75 @@ impl Assistant {
     }
 }
 
+/// The open session, then the others with the latest first.
+fn session_list(view: &Entity<Assistant>, deleting: Option<usize>, cx: &App) -> impl IntoElement + use<> {
+    let assistant = view.read(cx);
+    let s = &assistant.model.read(cx).state;
+    let p = cx.palette();
+    let symbol = |locked| if locked { "lock" } else { "message-circle" };
+    let open = (!s.chat.messages.is_empty()).then(|| {
+        Row::new("session-open", session_title(&s.chat.messages))
+            .icon(symbol(s.chat.locked))
+            .note("Open now")
+            .selected(true)
+    });
+    let mut order: Vec<usize> = (0..s.chat.past.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse((s.chat.past[i].updated, i)));
+    let rows = order.into_iter().map(|i| {
+        let past = &s.chat.past[i];
+        let (opened, deleted) = (view.clone(), view.clone());
+        let delete = match deleting {
+            _ if past.locked => None,
+            Some(at) if at == i => Some(Button::new(("confirm-delete", i)).danger().small().label("Delete")),
+            _ => Some(icon_button(("delete-session", i), "trash", "Delete this session")),
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .child(
+                div().flex_1().min_w_0().child(
+                    Row::new(("session", i), session_title(&past.messages))
+                        .icon(symbol(past.locked))
+                        .note(ago(s.now, past.updated))
+                        .on_click(move |_, _, cx| opened.update(cx, |a, cx| a.open_session(i, cx))),
+                ),
+            )
+            .children(delete.map(|b| b.on_click(move |_, _, cx| deleted.update(cx, |a, cx| a.delete_session(i, cx)))))
+    });
+    div()
+        .w(px(330.0))
+        .flex()
+        .flex_col()
+        .child(div().px_2().pb_1().text_size(p.small()).text_color(p.muted).child("Sessions"))
+        .child(
+            div()
+                .id("session-names")
+                .max_h(px(360.0))
+                .overflow_y_scroll()
+                .track_scroll(&assistant.sessions)
+                .flex()
+                .flex_col()
+                .children(open)
+                .children(rows),
+        )
+}
+
+fn ago(now: u64, then: u64) -> String {
+    if then == 0 {
+        return String::new();
+    }
+    let minutes = now.saturating_sub(then) / 60;
+    match minutes {
+        0 => "Just now".into(),
+        1..60 => format!("{minutes} min ago"),
+        60..1440 => format!("{} h ago", minutes / 60),
+        1440..2880 => "1 day ago".into(),
+        _ => format!("{} days ago", minutes / 1440),
+    }
+}
+
 /// Every provider with its state, then the models of the chosen one.
 fn model_list(model: &Entity<AppModel>, scroll: &ScrollHandle, cx: &App) -> impl IntoElement + use<> {
     let s = &model.read(cx).state;
@@ -376,7 +498,7 @@ impl Render for Assistant {
             .gap_2()
             .p_3()
             .bg(cx.palette().panel)
-            .child(self.header(s))
+            .child(self.header(s, cx))
             .child(div().flex_1().min_h_0().child(body))
             .child(self.compose(s, cx))
     }

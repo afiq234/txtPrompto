@@ -82,6 +82,11 @@ pub enum Action {
     Ask,
     Draft(String),
     StopAi,
+    /// Open a past session, by its place in `Chat::past`.
+    OpenSession(usize),
+    DeleteSession(usize),
+    /// Lock or unlock the open session.
+    LockSession(bool),
     Ai(u64, AiEvent),
     SetProvider(String),
     SetModel(String),

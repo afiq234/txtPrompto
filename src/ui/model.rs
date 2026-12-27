@@ -3,7 +3,7 @@
 //! Views hold an `Entity<AppModel>`, read its state and dispatch actions.
 //! They do not know about each other.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use gpui_kit::*;
 
@@ -43,6 +43,7 @@ impl AppModel {
     }
 
     pub fn dispatch(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.state.now = UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
         for effect in update(&mut self.state, action) {
             match effect {
                 Effect::SaveSettings | Effect::SaveMemory if !self.persist => {}

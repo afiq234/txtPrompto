@@ -303,6 +303,47 @@ fn a_conversation_reads_well() {
 }
 
 #[test]
+fn past_sessions_open_lock_and_delete() {
+    let mut ui = start("dusk", |_, _| {});
+    ui.open("tides.pdf");
+    let far = "Why is there a second bulge on the far side of the Earth?";
+    for q in [far, "What is a neap tide?", "Who first explained this?"] {
+        ui.act(Action::Cmd(Cmd::NewChat));
+        ui.act(Action::Draft(q.into()));
+        // Straight into the state, so no program is started.
+        let model = ui.model.clone();
+        ui.cx.update(|cx| {
+            model.update(cx, |m, cx| {
+                let _ = txtpromto::update::update(&mut m.state, Action::Ask);
+                cx.notify();
+            })
+        });
+        let job = ui.read(|s| s.chat.job.unwrap());
+        ui.act(Action::Ai(job, AiEvent::Text(format!("An answer to: {q}"))));
+        ui.act(Action::Ai(job, AiEvent::Done));
+    }
+    ui.click("Past sessions");
+    ui.shot("sessions-first");
+    ui.click(far);
+    assert_eq!(ui.read(|s| s.chat.messages[0].text.clone()), far);
+    assert!(!ui.shows("Who first explained this?"), "choosing closes the list");
+    ui.click("Lock this session so it stays as it is");
+    assert!(ui.read(|s| s.chat.locked));
+    ui.shot("session-locked");
+
+    ui.act(Action::Cmd(Cmd::NewChat));
+    ui.click("Past sessions");
+    let buttons = ui.with(|window, _| window.find_all_by_label("Delete this session").len());
+    assert_eq!(buttons, 2, "none for the locked one");
+    ui.click("Delete this session");
+    assert_eq!(ui.read(|s| s.chat.past.len()), 3, "it asks first");
+    ui.shot("sessions-delete");
+    ui.click("Delete");
+    assert_eq!(ui.read(|s| s.chat.past.len()), 2);
+    assert!(ui.read(|s| s.chat.past.iter().any(|p| p.locked)));
+}
+
+#[test]
 fn panels_hide_widen_and_come_back() {
     let mut ui = start("dusk", |_, _| {});
     ui.open("tides.pdf");
