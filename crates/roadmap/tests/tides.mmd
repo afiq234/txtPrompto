@@ -1,0 +1,24 @@
+flowchart TD
+  subgraph s1["The moon's pull"]
+    a["Gravity weakens<br/>Water nearer the moon is pulled harder<br/>p. 1"]
+    b["Two bulges<br/>One faces the moon, the other is left behind<br/>p. 1"]
+    a -->|causes| b
+  end
+  subgraph s2["Spring and neap"]
+    c{"Are sun and moon in line?<br/>The sun pulls too, at half the strength<br/>p. 2"}
+    d["Spring tides<br/>Both pull together, so the range is large<br/>p. 2"]
+    e["Neap tides<br/>They pull at right angles, so it is small<br/>p. 2"]
+    c -->|yes| d
+    c -->|no| e
+  end
+  subgraph s3["Reading the clock"]
+    g["Slack water<br/>The still moment before it turns<br/>p. 3"]
+    h["Tide tables<br/>High water for each day of the month<br/>p. 3"]
+    f(["Plan a crossing<br/>p. 3"])
+    g --> f
+    h --> f
+  end
+  s1 --> s2
+  s2 --> s3
+  b -.-> c
+  d -.->|largest range| h

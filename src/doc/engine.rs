@@ -11,16 +11,16 @@ use std::{
     },
 };
 
-use eframe::egui::{Color32, ColorImage};
 use pdfium_render::prelude::*;
 
 use super::{Book, Kind, OutlineItem, PageText, epub, fingerprint, flow};
+use crate::color::{Picture, Rgb};
 
 /// Page colours. White becomes paper and black becomes ink.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Tint {
-    pub paper: Color32,
-    pub ink: Color32,
+    pub paper: Rgb,
+    pub ink: Rgb,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -43,7 +43,7 @@ pub enum ToEngine {
 pub enum FromEngine {
     Opened(PathBuf, Result<Box<Book>, String>),
     Text(String, usize, PageText),
-    Shot(String, Shot, ColorImage),
+    Shot(String, Shot, Picture),
 }
 
 pub struct Engine {
@@ -159,11 +159,18 @@ fn serve(rx: &Receiver<ToEngine>, send: &dyn Fn(FromEngine)) {
 }
 
 fn load_pdfium() -> Result<Pdfium, String> {
-    let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
     let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/pdfium").join(platform);
+    // Only while developing. In a released copy this folder may not exist, and
+    // someone else on the machine could create it to have their library loaded.
+    #[cfg(debug_assertions)]
+    let source = {
+        let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+        Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/pdfium").join(platform))
+    };
+    #[cfg(not(debug_assertions))]
+    let source: Option<std::path::PathBuf> = None;
     let mut missing = true;
-    for dir in beside.into_iter().chain([source]) {
+    for dir in beside.into_iter().chain(source) {
         match Pdfium::bind_to_library(Pdfium::pdfium_platform_library_name_at_path(&dir)) {
             Ok(found) => return Ok(Pdfium::new(found)),
             Err(PdfiumError::PdfiumLibraryBindingsAlreadyInitialized) => missing = false,
@@ -273,7 +280,7 @@ fn open_file<'a>(
 
 fn decode_text(bytes: &[u8]) -> Result<String, String> {
     let wide = |f: fn([u8; 2]) -> u16| -> String {
-        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| f([c[0], c[1]])).collect();
+        let units: Vec<u16> = bytes[2..].as_chunks::<2>().0.iter().map(|c| f([c[0], c[1]])).collect();
         String::from_utf16_lossy(&units)
     };
     Ok(match bytes {
@@ -351,33 +358,34 @@ fn jpeg(pages: &Pages, page: usize) -> Result<Vec<u8>, String> {
 }
 
 /// Recolour neutral pixels between ink and paper; let real colour through.
-fn tinted(img: &image::RgbaImage, tint: Tint) -> ColorImage {
-    let size = [img.width() as usize, img.height() as usize];
-    if tint.paper == Color32::WHITE {
-        return ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+fn tinted(img: &image::RgbaImage, tint: Tint) -> Picture {
+    let (width, height) = img.dimensions();
+    if tint.paper == Rgb::WHITE {
+        return Picture { width, height, rgba: img.as_raw().clone() };
     }
+    let (ink, paper) = (tint.ink.channels(), tint.paper.channels());
     let ramp: Vec<[f32; 3]> = (0..256)
         .map(|i| {
             let t = i as f32 / 255.0;
             std::array::from_fn(|c| {
-                let (a, b) = (f32::from(tint.ink[c]), f32::from(tint.paper[c]));
+                let (a, b) = (f32::from(ink[c]), f32::from(paper[c]));
                 a + (b - a) * t
             })
         })
         .collect();
-    let pixels = img
+    let rgba = img
         .pixels()
-        .map(|p| {
+        .flat_map(|p| {
             let [r, g, b, _] = p.0;
             let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
             let luma = (u32::from(r) * 54 + u32::from(g) * 183 + u32::from(b) * 19) >> 8;
             let base = ramp[luma.min(255) as usize];
             let keep = ((f32::from(hi - lo) - 24.0) / 80.0).clamp(0.0, 1.0);
             let mix = |c: usize, v: u8| (base[c] * (1.0 - keep) + f32::from(v) * keep) as u8;
-            Color32::from_rgb(mix(0, r), mix(1, g), mix(2, b))
+            [mix(0, r), mix(1, g), mix(2, b), 255]
         })
         .collect();
-    ColorImage::new(size, pixels)
+    Picture { width, height, rgba }
 }
 
 fn read_text(doc: &PdfDocument, page: usize) -> Result<PageText, PdfiumError> {

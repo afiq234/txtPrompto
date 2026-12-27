@@ -3,13 +3,16 @@
 use std::sync::Arc;
 
 use txtpromto::{
-    action::{Action, Cmd, Effect, Scope},
+    action::{Action, Cmd, Effect, HostRequest, Preference, Scope},
     ai::AiEvent,
-    app::parse_shortcut,
+    color::Rgb,
+    command,
     data::{Tables, Transport},
     doc::{Book, Kind, PageText, flow},
+    menu::{Edit, Entry, Run, menus},
     light::{Reading, Source, clock_lux},
-    state::{BookMemory, Face, Selection, Settings, State},
+    state::{BookMemory, Dialog, Face, Mode, Selection, Settings, State},
+    ui::keys::keystroke,
     update::{update, whole_text},
 };
 
@@ -64,7 +67,7 @@ fn the_ask(fx: Vec<Effect>) -> (u64, txtpromto::ai::Request, Option<usize>) {
 fn built_in_tables_are_sound() {
     let t = Tables::builtin();
     for k in t.keys.keys().chain(t.assists.row.iter().map(|a| &a.key).filter(|k| !k.is_empty())) {
-        assert!(parse_shortcut(k).is_some(), "shortcut {k}");
+        assert!(keystroke(k).is_some(), "shortcut {k}");
     }
     for l in &t.light.row {
         assert!(t.themes.iter().any(|x| x.id == l.theme), "{} names a missing theme", l.id);
@@ -301,6 +304,7 @@ fn text_face_selection_uses_the_text_on_screen() {
 #[test]
 fn light_follows_the_room_without_flicker() {
     let mut s = state();
+    prefer(&mut s, Preference::Mode(Mode::Room));
     let sensor = |lux| Action::Light(Reading { lux, source: Source::Sensor });
     update(&mut s, sensor(1.0));
     assert_eq!(s.settings.theme, "midnight");
@@ -336,6 +340,7 @@ fn the_clock_blends_between_rows() {
 #[test]
 fn screen_brightness_is_left_alone_unless_asked_and_is_put_back() {
     let mut s = state();
+    prefer(&mut s, Preference::Mode(Mode::Room));
     let touches = |fx: &[Effect]| fx.iter().any(|e| matches!(e, Effect::SetBacklight(_)));
     assert!(!touches(&update(&mut s, Action::Light(Reading { lux: 1.0, source: Source::Clock }))));
     update(&mut s, Action::SetBacklight(true));
@@ -378,4 +383,177 @@ fn empty_flow_pages_are_harmless() {
     update(&mut s, Action::Assist("summary".into()));
     update(&mut s, Action::ExportText);
     assert_eq!(s.book.as_ref().unwrap().page, 0);
+}
+
+fn prefer(s: &mut State, p: Preference) -> Vec<Effect> {
+    update(s, Action::Prefer(p))
+}
+
+#[test]
+fn the_app_starts_in_arial_and_follows_the_desktop() {
+    let mut s = state();
+    assert_eq!((s.settings.ui_font.as_str(), s.settings.book_font.as_str()), ("Arial", "Arial"));
+    assert_eq!(s.settings.mode, Mode::System);
+    update(&mut s, Action::SystemDark(true));
+    assert!(s.theme().dark);
+    update(&mut s, Action::SystemDark(false));
+    assert!(!s.theme().dark);
+
+    // A theme for the half in use changes that half, and following goes on.
+    update(&mut s, Action::SetTheme("paper".into()));
+    assert_eq!((s.settings.mode, s.settings.theme.as_str()), (Mode::System, "paper"));
+    update(&mut s, Action::SystemDark(true));
+    assert_eq!(s.settings.theme, "dusk");
+
+    prefer(&mut s, Preference::Mode(Mode::Light));
+    update(&mut s, Action::SystemDark(true));
+    assert_eq!(s.settings.theme, "paper", "light stays light");
+    // A dark theme cannot be part of light mode.
+    update(&mut s, Action::SetTheme("midnight".into()));
+    assert_eq!((s.settings.mode, s.settings.theme.as_str()), (Mode::Dark, "midnight"));
+}
+
+#[test]
+fn the_background_never_changes_the_book() {
+    let mut s = with_book(&[A]);
+    let book = |s: &State| (s.theme().paper, s.theme().ink);
+    let before = book(&s);
+    let chosen = Rgb(0x20, 0x40, 0x60);
+    prefer(&mut s, Preference::Background(Some(chosen)));
+    assert_eq!(s.backdrop().bg, chosen);
+    assert_eq!(book(&s), before);
+    assert!(s.backdrop().text.contrast(chosen) >= 4.5, "words on it can be read");
+
+    // With its own colours kept, nothing else reaches the book either.
+    prefer(&mut s, Preference::KeepBookColors(true));
+    let own = book(&s);
+    assert_eq!(own.0, Rgb::WHITE);
+    update(&mut s, Action::SetTheme("midnight".into()));
+    update(&mut s, Action::SetWarmth(1.0));
+    update(&mut s, Action::SetDim(0.7));
+    assert_eq!(book(&s), own);
+    assert_eq!(s.veil(), (0.0, 0.0), "nothing is laid over the page");
+    assert_ne!(s.theme().panel, s.tables.theme("midnight").panel, "the app still warms and dims");
+}
+
+#[test]
+fn settings_survive_a_round_trip_and_an_older_file() {
+    let mut s = state();
+    prefer(&mut s, Preference::Accent(Some(Rgb(1, 2, 3))));
+    prefer(&mut s, Preference::UiFontSize(99.0));
+    let json = serde_json::to_string(&s.settings).unwrap();
+    let back: Settings = serde_json::from_str(&json).unwrap();
+    assert_eq!((back.accent, back.ui_font_size), (Some(Rgb(1, 2, 3)), 20.0));
+    let old: Settings = serde_json::from_str(r#"{"theme":"dusk","auto_light":true,"font_size":21.0}"#).unwrap();
+    assert_eq!((old.font_size, old.ui_font.as_str()), (21.0, "Arial"));
+}
+
+#[test]
+fn a_reset_keeps_what_was_read() {
+    let mut s = with_book(&[A]);
+    prefer(&mut s, Preference::BookFont("Inter".into()));
+    prefer(&mut s, Preference::Mode(Mode::Dark));
+    update(&mut s, Action::ResetSettings);
+    assert_eq!((s.settings.book_font.as_str(), s.settings.mode), ("Arial", Mode::System));
+    assert_eq!(s.settings.recent.len(), 1);
+}
+
+fn item<'a>(s: &'a [txtpromto::menu::Menu], menu: &str, label: &str) -> (&'a Run, bool, bool) {
+    let menu = s.iter().find(|m| m.label == menu).unwrap_or_else(|| panic!("no menu {menu}"));
+    let found = menu.items.iter().find_map(|e| match e {
+        Entry::Item { label: l, run, enabled, checked } if l == label => Some((run, *enabled, *checked)),
+        _ => None,
+    });
+    found.unwrap_or_else(|| panic!("no {label} in {}: {:?}", menu.label, menu.items))
+}
+
+#[test]
+fn menus_say_what_can_be_done_now() {
+    let s = state();
+    let bar = menus(&s, false);
+    let titles: Vec<_> = bar.iter().map(|m| m.label.as_str()).collect();
+    assert_eq!(titles, ["File", "Edit", "Selection", "View", "Go", "Assistant", "Help"]);
+    assert!(item(&bar, "File", "Open File…").1);
+    assert!(!item(&bar, "File", "Close Book").1, "there is no book to close");
+    assert!(!item(&bar, "Edit", "Paste").1, "there is no text box");
+
+    let mut s = with_book(&[A, B]);
+    choose(&mut s, 0, 0, 8);
+    let bar = menus(&s, false);
+    assert!(item(&bar, "File", "Close Book").1);
+    assert_eq!(item(&bar, "Edit", "Copy"), (&Run::Cmd(Cmd::Copy), true, false));
+    assert!(item(&bar, "Selection", "Explain").1);
+    assert!(item(&bar, "Go", "Next Page").1 && !item(&bar, "Go", "Previous Page").1);
+    assert!(item(&bar, "View", "Assistant Panel").2, "ticked while it shows");
+    // In a text box the same entry edits that box.
+    assert_eq!(item(&menus(&s, true), "Edit", "Copy").0, &Run::Edit(Edit::Copy));
+}
+
+#[test]
+fn every_menu_item_in_the_table_leads_somewhere() {
+    let mut s = with_book(&[A]);
+    let known = ["-", "undo", "redo", "cut", "paste", "select-all"];
+    for row in s.tables.menus.clone() {
+        for name in row.items {
+            let ok = known.contains(&name.as_str()) || name.starts_with('@') || txtpromto::menu::named(&name).is_some();
+            assert!(ok, "{name} in {} is not a command", row.id);
+            s.tables.menus = vec![txtpromto::data::MenuRow { id: "x".into(), label: "X".into(), items: vec![name.clone()] }];
+            assert!(name == "-" || !menus(&s, false)[0].items.is_empty(), "{name} shows nothing");
+        }
+    }
+}
+
+#[test]
+fn dialogs_open_and_escape_closes_the_nearest_thing_first() {
+    let mut s = with_book(&[A]);
+    choose(&mut s, 0, 0, 5);
+    for (cmd, dialog) in
+        [(Cmd::Settings, Dialog::Settings), (Cmd::CommandPalette, Dialog::CommandPalette), (Cmd::About, Dialog::About)]
+    {
+        update(&mut s, Action::Cmd(cmd));
+        assert_eq!(s.dialog, Some(dialog));
+    }
+    update(&mut s, Action::Cmd(Cmd::Escape));
+    assert!(s.dialog.is_none() && s.book.as_ref().unwrap().selection.is_some());
+    update(&mut s, Action::Cmd(Cmd::Escape));
+    assert!(s.book.as_ref().unwrap().selection.is_none());
+}
+
+#[test]
+fn select_all_takes_the_page() {
+    let mut s = with_book(&[A, B]);
+    update(&mut s, Action::Cmd(Cmd::SelectPage));
+    let fx = update(&mut s, Action::Cmd(Cmd::Copy));
+    assert!(matches!(&fx[..], [Effect::Host(HostRequest::Copy(t))] if t == A), "{fx:?}");
+}
+
+#[test]
+fn hints_name_the_shortcut_as_people_write_it() {
+    let t = Tables::builtin();
+    assert_eq!(command::hint(&t, Cmd::Open), "Open File (Ctrl+O)");
+    assert_eq!(command::pretty_keys("ctrl++"), "Ctrl++");
+    assert_eq!(keystroke("ctrl+arrowright").as_deref(), Some("secondary-right"));
+    assert_eq!(keystroke("hyper+x"), None);
+}
+
+/// The app has to stay usable without its interface: tested, scripted, or
+/// drawn by something else. Only `ui`, `app` and `main` may name a toolkit.
+#[test]
+fn nothing_below_the_interface_knows_a_toolkit() {
+    fn look(dir: &std::path::Path, bad: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let (path, name) = (entry.path(), entry.file_name().into_string().unwrap());
+            if path.is_dir() && name != "ui" {
+                look(&path, bad);
+            } else if name.ends_with(".rs") && !["app.rs", "main.rs"].contains(&name.as_str()) {
+                let code = std::fs::read_to_string(&path).unwrap();
+                if ["gpui", "promto_kit", "crate::ui", "crate::app"].iter().any(|w| code.contains(w)) {
+                    bad.push(path.display().to_string());
+                }
+            }
+        }
+    }
+    let mut bad = Vec::new();
+    look(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut bad);
+    assert!(bad.is_empty(), "{bad:?}");
 }

@@ -1,0 +1,55 @@
+# The menu bar. Each row is one menu, left to right.
+#
+# An item is one of:
+#   a command     any name keys.toml can use, such as "open" or "zoom-in"
+#   an edit       "undo", "redo", "cut", "copy", "paste", "select-all"
+#   "-"           a line between groups
+#   a list        "@recent", "@appearance", "@themes", "@providers",
+#                 "@selection-assists", "@page-assists"
+
+[[row]]
+id = "file"
+label = "File"
+items = ["open", "@recent", "-", "export-text", "-", "settings", "open-config", "-", "close-book", "quit"]
+
+[[row]]
+id = "edit"
+label = "Edit"
+items = ["undo", "redo", "-", "cut", "copy", "paste", "-", "find"]
+
+[[row]]
+id = "selection"
+label = "Selection"
+items = ["select-all", "clear-selection", "-", "@selection-assists"]
+
+[[row]]
+id = "view"
+label = "View"
+items = [
+    "command-palette", "-",
+    "@appearance", "@themes", "-",
+    "toggle-sidebar", "toggle-assistant", "widen-assistant", "focus-mode", "-",
+    "toggle-text", "-",
+    "zoom-in", "zoom-out", "fit-width", "fit-page",
+]
+
+[[row]]
+id = "go"
+label = "Go"
+items = ["prev-page", "next-page", "-", "first-page", "last-page", "-", "go-to-page"]
+
+[[row]]
+id = "assistant"
+label = "Assistant"
+items = [
+    "focus-composer", "roadmap", "-",
+    "@page-assists", "-",
+    "transcribe-page", "transcribe-book", "stop-transcribing", "-",
+    "@providers", "-",
+    "stop-answer", "new-chat",
+]
+
+[[row]]
+id = "help"
+label = "Help"
+items = ["shortcuts", "about"]
