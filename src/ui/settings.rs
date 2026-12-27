@@ -75,7 +75,7 @@ const TINTS: [Tint; 4] = [
         choices: ACCENTS,
     },
     Tint {
-        name: "Text colour",
+        name: "Interface text colour",
         get: |s| s.text_color,
         set: Preference::TextColor,
         theme: |s| s.tables.theme(&s.settings.theme).text,
@@ -306,16 +306,15 @@ impl SettingsView {
             .default_value("butterflies");
         let preview = self.model.clone();
         let (folder, reset) = (self.model.clone(), self.model.clone());
-        SettingPage::new("General").icon(icon("settings")).default_open(true).groups([
-            SettingGroup::new().title("Starting").item(
-                SettingItem::new(
-                    "Open the last book",
-                    self.switch(|s| s.restore_last, |on| Action::Prefer(Preference::RestoreLast(on)), false),
-                )
-                .description("Go on where you stopped when txtPromto starts."),
-            ),
+        SettingPage::new("General").icon(icon("settings")).group(
             SettingGroup::new()
-                .title("While loading")
+                .item(
+                    SettingItem::new(
+                        "Open the last book",
+                        self.switch(|s| s.restore_last, |on| Action::Prefer(Preference::RestoreLast(on)), false),
+                    )
+                    .description("Go on where you stopped when txtPromto starts."),
+                )
                 .item(
                     SettingItem::new("Loading animation", loading)
                         .description("Shown while a book opens, a page is drawn, or an answer is on its way.")
@@ -323,15 +322,13 @@ impl SettingsView {
                 )
                 .item(SettingItem::render(move |_, _, cx| {
                     let how = super::style::motion(preview.read(cx).state.settings.loading);
-                    div().w_full().flex().justify_center().child(
-                        promto_kit::Loader::new("loading-preview", "Preview").size(px(150.0)).motion(how),
-                    )
-                })),
-            SettingGroup::new().title("Language").item(
-                SettingItem::new("Translate into", language).description("The language Translate answers in."),
-            ),
-            SettingGroup::new()
-                .title("Files")
+                    div()
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .child(promto_kit::Loader::new("loading-preview", "Preview").size(px(150.0)).motion(how))
+                }))
+                .item(SettingItem::new("Translate into", language).description("The language Translate answers in."))
                 .item(
                     SettingItem::new(
                         "Configuration folder",
@@ -351,7 +348,7 @@ impl SettingsView {
                     )
                     .description("Your recent files, notes and conversations stay."),
                 ),
-        ])
+        )
     }
 
     fn appearance(&self, s: &State) -> SettingPage {
@@ -368,14 +365,13 @@ impl SettingsView {
             },
         );
         let defaults = Settings::default();
-        SettingPage::new("Appearance").icon(icon("palette")).groups([
+        SettingPage::new("Appearance").icon(icon("palette")).group(
             SettingGroup::new()
-                .title("Theme")
-                .item(
-                    SettingItem::new("Mode", mode.default_value(MODES[0].1))
-                        .description("Light, dark, the same as the desktop, or by the light in the room.")
-                        .keywords(["dark mode", "light mode", "system"]),
-                )
+                .item(SettingItem::new("Mode", mode.default_value(MODES[0].1)).keywords([
+                    "dark mode",
+                    "light mode",
+                    "system",
+                ]))
                 .item(SettingItem::new(
                     "Light theme",
                     self.choice(theme_names(false), |s| s.settings.light_theme.clone(), |id| {
@@ -390,25 +386,25 @@ impl SettingsView {
                     })
                     .default_value(defaults.dark_theme),
                 ))
-                .item(self.color_item(0, "Buttons, links and what is selected.")),
-            SettingGroup::new()
-                .title("Interface font")
-                .item(SettingItem::new("Font family", self.font_field(&self.ui_font, |s| &s.ui_font)))
+                .item(self.color_item(0, "Buttons, links and what is selected."))
+                .item(
+                    SettingItem::new("Interface font", self.font_field(&self.ui_font, |s| &s.ui_font))
+                        .keywords(["font family"]),
+                )
                 .item(SettingItem::new(
-                    "Font size",
+                    "Interface font size",
                     self.number((11.0, 20.0, 1.0), |s| s.ui_font_size, |v| Action::Prefer(Preference::UiFontSize(v))),
                 ))
                 .item(self.color_item(1, "Words in menus and panels, not in the book.")),
-        ])
+        )
     }
 
     fn reading(&self) -> SettingPage {
-        SettingPage::new("Reading").icon(icon("book-open")).groups([
+        SettingPage::new("Reading").icon(icon("book-open")).group(
             SettingGroup::new()
-                .title("Book text")
-                .description("PDF pages keep the fonts they were printed with. Clean text and EPUB books use these.")
                 .item(
                     SettingItem::new("Book font", self.font_field(&self.book_font, |s| &s.book_font))
+                        .description("For clean text and EPUB books. PDF pages keep the fonts they were printed with.")
                         .keywords(["font family"]),
                 )
                 .item(SettingItem::new(
@@ -419,9 +415,7 @@ impl SettingsView {
                     "Line spacing",
                     self.number((1.2, 2.2, 0.1), |s| s.line_height, |v| Action::Prefer(Preference::LineHeight(v))),
                 ))
-                .item(self.color_item(2, "Black print on a PDF page takes this colour too.")),
-            SettingGroup::new()
-                .title("Background")
+                .item(self.color_item(2, "Black print on a PDF page takes this colour too."))
                 .item(self.color_item(3, "Only what lies behind the book. The book keeps its colours."))
                 .item(
                     SettingItem::new(
@@ -438,7 +432,7 @@ impl SettingsView {
                     )
                     .keywords(["original", "background"]),
                 ),
-        ])
+        )
     }
 
     fn light(&self) -> SettingPage {
@@ -446,9 +440,8 @@ impl SettingsView {
         let slider = |s: Entity<SliderRow>| {
             SettingField::<SharedString>::render(move |_, _, _| div().w(px(250.0)).child(s.clone()))
         };
-        SettingPage::new("Light").icon(icon("sun")).groups([
+        SettingPage::new("Light").icon(icon("sun")).group(
             SettingGroup::new()
-                .title("Easier on the eyes")
                 .item(SettingItem::new("Warmth", slider(warmth)).description("Takes blue out of the screen."))
                 .item(SettingItem::new("Dimming", slider(dim)).description("Darker than the screen itself can go."))
                 .item(
@@ -457,12 +450,15 @@ impl SettingsView {
                         self.switch(|s| s.backlight, Action::SetBacklight, false),
                     )
                     .description("With the mode Match Room Light. It is put back when txtPromto closes."),
-                ),
-            SettingGroup::new().title("Light in the room").item(SettingItem::render(move |_, _, cx| {
-                let now = light_now(&model.read(cx).state).unwrap_or_else(|| "Not measured yet.".into());
-                div().text_color(cx.palette().muted).child(now)
-            })),
-        ])
+                )
+                .item(SettingItem::new(
+                    "Light in the room",
+                    SettingField::<SharedString>::render(move |_, _, cx| {
+                        let now = light_now(&model.read(cx).state).unwrap_or_else(|| "Not measured yet.".into());
+                        div().text_color(cx.palette().muted).child(now)
+                    }),
+                )),
+        )
     }
 
     fn assistant(&self, s: &State) -> SettingPage {
@@ -485,7 +481,6 @@ impl SettingsView {
         };
         SettingPage::new("Assistant").icon(icon("sparkles")).group(
             SettingGroup::new()
-                .title("Model")
                 .item(SettingItem::new("Provider", provider))
                 .item(SettingItem::new("Model", model))
                 .item(SettingItem::render(move |_, _, cx| {
