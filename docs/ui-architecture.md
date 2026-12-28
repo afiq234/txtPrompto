@@ -153,3 +153,16 @@ is tested by drawing it in memory, clicking, typing, and reading the state.
   places use that: the reader takes a pending scroll and fills a cache.
 - The kit has the shape of a library but has one user. Expect its names to
   settle only when a second program uses it.
+
+## Installers and updates
+
+| What | Where |
+|---|---|
+| Looking for, downloading and starting an update | `src/upgrade.rs` |
+| When to look, and what the reader sees | `update.rs`, by `Phase` in `state.rs` |
+| The Windows installer | `packaging/windows.nsi` |
+| The Linux installer, archive and package | `packaging/install.sh`, `packaging/linux.sh` |
+| Trying all of it on real systems, and releasing | `packaging/test-*`, `.github/workflows/build.yml` |
+
+An update runs the same installer a person would. The app checks the size and SHA-256 from
+the release's `latest.json` first.

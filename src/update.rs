@@ -14,7 +14,7 @@ use crate::{
     },
     light,
     state::{
-        Chat, Dialog, Editing, Face, Form, FormFor, Hit, MARK_COLORS, Message, Mode, OpenBook, Queue, Recent, Role,
+        Chat, Dialog, Editing, Face, Form, FormFor, Hit, MARK_COLORS, Message, Mode, OpenBook, Phase, Queue, Recent, Role,
         Selection, Settings, State, Tab, Transcript, Zoom,
     },
 };
@@ -415,6 +415,35 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
             fx.push(Effect::SaveSettings);
         }
 
+        Action::UpdateDue => {
+            let idle = matches!(s.upgrade.phase, Phase::Idle | Phase::Current | Phase::Failed(_));
+            if s.settings.auto_update && idle {
+                s.upgrade.phase = Phase::Checking;
+                fx.push(Effect::CheckUpdate);
+            }
+        }
+        Action::Upgrade(phase) => {
+            if !phase.busy() && std::mem::take(&mut s.upgrade.asked) {
+                s.notice = Some(phase.to_string());
+            }
+            s.upgrade.phase = phase;
+        }
+        Action::UpdatePrepared(result) => {
+            if let Phase::Installing { version, file } = s.upgrade.phase.clone() {
+                match result {
+                    Ok(()) => {
+                        s.upgrade.restart = true;
+                        s.settings.reopen = s.book.as_ref().map(|b| b.info.path.clone());
+                        fx.extend([Effect::SaveMemory, Effect::SaveSettings, Effect::Host(HostRequest::Quit)]);
+                    }
+                    Err(why) => {
+                        s.upgrade.phase = Phase::Ready { version, file };
+                        s.notice = Some(why);
+                    }
+                }
+            }
+        }
+
         Action::Notice(text) => s.notice = Some(text),
         Action::DismissNotice => s.notice = None,
         Action::CloseDialog => s.dialog = None,
@@ -531,6 +560,24 @@ fn command(s: &mut State, cmd: Cmd, fx: &mut Vec<Effect>) {
         Cmd::Settings => s.dialog = Some(Dialog::Settings),
         Cmd::CommandPalette => s.dialog = Some(Dialog::CommandPalette),
         Cmd::Shortcuts => s.dialog = Some(Dialog::Shortcuts),
+        Cmd::CheckUpdates => match &s.upgrade.phase {
+            phase if phase.busy() => {}
+            Phase::Unmanaged => {
+                s.notice = Some(format!("{} Newer versions are at {}", Phase::Unmanaged, crate::upgrade::RELEASES));
+            }
+            phase @ Phase::Ready { .. } => s.notice = Some(phase.to_string()),
+            _ => {
+                s.upgrade.asked = true;
+                s.upgrade.phase = Phase::Checking;
+                fx.push(Effect::CheckUpdate);
+            }
+        },
+        Cmd::InstallUpdate => {
+            if let Phase::Ready { version, file } = s.upgrade.phase.clone() {
+                fx.push(Effect::PrepareUpdate(file.clone()));
+                s.upgrade.phase = Phase::Installing { version, file };
+            }
+        }
         Cmd::About => s.dialog = Some(Dialog::About),
         Cmd::Escape => {
             if s.dialog.take().is_some() {
@@ -1001,6 +1048,7 @@ fn prefer(s: &mut State, choice: Preference, fx: &mut Vec<Effect>) {
         Preference::BookFont(name) => set.book_font = name,
         Preference::LineHeight(v) => set.line_height = v.clamp(1.2, 2.2),
         Preference::RestoreLast(on) => set.restore_last = on,
+        Preference::AutoUpdate(on) => set.auto_update = on,
         Preference::Loading(how) => set.loading = how,
     }
     settle_theme(s, fx);

@@ -63,4 +63,4 @@ items = [
 [[row]]
 id = "help"
 label = "Help"
-items = ["shortcuts", "about"]
+items = ["shortcuts", "-", "check-updates", "install-update", "-", "about"]

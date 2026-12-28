@@ -65,6 +65,52 @@ pub enum Mode {
     Room,
 }
 
+/// Where the app is with its own next version.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Phase {
+    /// No installer put this copy here, so none may replace it.
+    #[default]
+    Unmanaged,
+    Idle,
+    Checking,
+    Current,
+    Downloading { version: String, percent: u8 },
+    /// Downloaded and checked. It goes in place when the app closes.
+    Ready { version: String, file: PathBuf },
+    Installing { version: String, file: PathBuf },
+    Failed(String),
+}
+
+impl Phase {
+    pub fn busy(&self) -> bool {
+        matches!(self, Self::Checking | Self::Downloading { .. } | Self::Installing { .. })
+    }
+}
+
+impl std::fmt::Display for Phase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unmanaged => write!(f, "This copy was not put here by an installer, so it does not update itself."),
+            Self::Idle => write!(f, "Not checked yet."),
+            Self::Checking => write!(f, "Looking for a new version."),
+            Self::Current => write!(f, "This is the newest version."),
+            Self::Downloading { version, percent } => write!(f, "Downloading version {version}: {percent}%"),
+            Self::Ready { version, .. } => write!(f, "Version {version} is ready to install."),
+            Self::Installing { version, .. } => write!(f, "Installing version {version}."),
+            Self::Failed(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Upgrade {
+    pub phase: Phase,
+    /// Someone wants to hear how the look for a new version ends.
+    pub asked: bool,
+    /// Open again once the new version is in place.
+    pub restart: bool,
+}
+
 /// Something shown over everything else until it is dismissed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialog {
@@ -395,6 +441,10 @@ pub struct Settings {
     pub line_height: f32,
     /// Open the last book again at the start.
     pub restore_last: bool,
+    /// A book to open once, after an update closed it.
+    pub reopen: Option<PathBuf>,
+    /// Look for new versions and install them when the app closes.
+    pub auto_update: bool,
     pub loading: Loading,
     pub backlight: bool,
     pub dim: f32,
@@ -425,6 +475,8 @@ impl Default for Settings {
             book_font: "Arial".into(),
             line_height: 1.6,
             restore_last: false,
+            reopen: None,
+            auto_update: true,
             loading: Loading::Butterflies,
             backlight: false,
             dim: 0.0,
@@ -463,6 +515,7 @@ pub struct State {
     pub focus: bool,
     pub dialog: Option<Dialog>,
     pub notice: Option<String>,
+    pub upgrade: Upgrade,
     pub next_job: u64,
     /// Seconds since 1970, set by the app before each action.
     pub now: u64,
@@ -487,6 +540,7 @@ impl State {
             focus: false,
             dialog: None,
             notice: None,
+            upgrade: Upgrade::default(),
             next_job: 1,
             now: 0,
         }

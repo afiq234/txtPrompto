@@ -7718,6 +7718,7 @@ dependencies = [
  "roxmltree",
  "serde",
  "serde_json",
+ "sha2",
  "toml 1.2.3+spec-1.1.0",
  "ureq",
  "windows 0.101.0",

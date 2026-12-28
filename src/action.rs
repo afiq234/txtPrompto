@@ -13,7 +13,7 @@ use crate::{
     },
     light::Reading,
     color::Rgb,
-    state::{BookMemory, Form, Loading, Mode, Selection, Zoom},
+    state::{BookMemory, Form, Loading, Mode, Phase, Selection, Zoom},
 };
 
 /// Commands with no arguments: what a key or a toolbar button can trigger.
@@ -53,6 +53,9 @@ pub enum Cmd {
     ClearSelection,
     CommandPalette,
     Shortcuts,
+    CheckUpdates,
+    /// Close, put the downloaded version in place, and open again.
+    InstallUpdate,
     About,
     Escape,
 
@@ -145,6 +148,13 @@ pub enum Action {
     Prefer(Preference),
     ResetSettings,
 
+    // New versions
+    /// Time to look, if the reader lets the app do so by itself.
+    UpdateDue,
+    Upgrade(Phase),
+    /// Everything is in place to close and come back as the new version.
+    UpdatePrepared(Result<(), String>),
+
     Notice(String),
     DismissNotice,
     CloseDialog,
@@ -167,6 +177,7 @@ pub enum Preference {
     BookFont(String),
     LineHeight(f32),
     RestoreLast(bool),
+    AutoUpdate(bool),
     Loading(Loading),
 }
 
@@ -190,6 +201,8 @@ pub enum Effect {
     SaveMemory,
     ReadBacklight,
     SetBacklight(f32),
+    CheckUpdate,
+    PrepareUpdate(PathBuf),
     /// Something only the window can do.
     Host(HostRequest),
 }
