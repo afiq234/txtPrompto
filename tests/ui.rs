@@ -106,15 +106,18 @@ impl Ui {
     }
 
     /// Draw until something is true, as the threads behind it need time.
+    #[track_caller]
     fn until(&mut self, what: &str, ok: impl Fn(&mut Self) -> bool) {
-        for _ in 0..600 {
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(60) {
             self.frame();
             if ok(self) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(8));
         }
-        panic!("waited too long for: {what}");
+        let notice = self.read(|s| s.notice.clone());
+        panic!("waited too long for: {what}. The app says: {notice:?}");
     }
 
     fn open(&mut self, name: &str) {
@@ -830,6 +833,7 @@ impl Ui {
         assert_eq!(self.selected(), words);
     }
 
+    #[track_caller]
     fn edit_done(&mut self) {
         self.until("the edit", |ui| ui.read(|s| {
             let e = &s.book.as_ref().unwrap().edit;

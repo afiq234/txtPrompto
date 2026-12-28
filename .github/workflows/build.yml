@@ -39,7 +39,7 @@ jobs:
           rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
       - name: Build
         run: cargo build --release --locked
         env:
@@ -72,7 +72,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # The interface is drawn without a window only on Linux.
       - name: Test
-        run: cargo test --locked --lib --test behaviour --test docs --test edit
+        run: cargo test --locked --no-fail-fast --lib --test behaviour --test docs --test edit
       - name: Build
         shell: bash
         run: |

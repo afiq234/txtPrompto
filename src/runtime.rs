@@ -239,7 +239,9 @@ impl Runtime {
                 if let Some(installed) = self.installed.clone() {
                     let bus = self.bus.clone();
                     std::thread::spawn(move || {
-                        let end = installed.fetch(&mut |phase| drop(bus.send(Action::Upgrade(phase))));
+                        let end = installed.fetch(&mut |phase| {
+                            bus.send(Action::Upgrade(phase));
+                        });
                         bus.send(Action::Upgrade(end.unwrap_or_else(Phase::Failed)));
                     });
                 }

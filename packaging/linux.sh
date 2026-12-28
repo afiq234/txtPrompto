@@ -40,7 +40,7 @@ Version: $version
 Architecture: amd64
 Maintainer: txtPromto contributors <afiq234@users.noreply.github.com>
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
-Depends: libc6 (>= 2.35), libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, libwayland-client0, libvulkan1
+Depends: libc6 (>= 2.35), libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, libwayland-client0, libvulkan1, fonts-dejavu-core
 Recommends: mesa-vulkan-drivers, xdg-desktop-portal, pkexec | policykit-1
 Section: text
 Priority: optional
