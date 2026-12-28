@@ -67,7 +67,8 @@ check "it downloads the new version" downloaded
 no updated
 sleep 3
 import -window root "$shots/update-ready.png"
-xdotool windowquit "$(window | head -1)"
+xdotool windowfocus --sync "$(window | head -1)"
+xdotool key ctrl+q
 check "closing the app installs it" updated
 check "and does not open it again" no pgrep -f "$app/txtpromto"
 check "a removed desktop icon stays removed" no test -e "$HOME/Desktop/txtpromto.desktop"
