@@ -118,8 +118,8 @@ Section
 
     SetOutPath "$INSTDIR"
     File "/oname=${APP}.exe" "${EXE}"
-    File "vendor/pdfium/windows-x86_64/pdfium.dll"
-    File "/oname=pdfium-LICENSE.txt" "vendor/pdfium/LICENSE"
+    File "vendor\pdfium\windows-x86_64\pdfium.dll"
+    File "/oname=pdfium-LICENSE.txt" "vendor\pdfium\LICENSE"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
 
     ${If} $Updating == 0
