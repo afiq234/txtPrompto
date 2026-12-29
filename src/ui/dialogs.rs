@@ -117,7 +117,7 @@ pub fn about_text(cx: &App) -> Div {
         .flex()
         .flex_col()
         .gap_2()
-        .child(format!("txtPromto {}", env!("CARGO_PKG_VERSION")))
+        .child(format!("txtPromto {}", crate::upgrade::this()))
         .child("A reader with an assistant beside the page.")
         .child(div().text_color(p.muted).text_size(p.small()).child(
             "Pages are drawn by PDFium. The interface is built with GPUI and GPUI Kit. Icons are from Lucide. \

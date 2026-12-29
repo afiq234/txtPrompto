@@ -3,10 +3,13 @@
 # copies read to find the newest version. One line for each file, as install.sh
 # reads it with sed.
 #   packaging/latest.sh 0.2.0 dist
+# With a third argument, the number of a development build.
 set -eu
 cd "$2"
 {
-    printf '{\n  "version": "%s",\n  "files": {' "$1"
+    printf '{\n  "version": "%s",\n' "$1"
+    [ -z "${3:-}" ] || printf '  "build": %s,\n' "$3"
+    printf '  "files": {'
     comma=
     for file in txtPromto-*; do
         sum="$(sha256sum "$file" | cut -d' ' -f1)"

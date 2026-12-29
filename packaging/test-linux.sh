@@ -40,6 +40,20 @@ release() {
     packaging/latest.sh "$1" "$work/site/download/v$1"
     mv "$work/site/download/v$1/latest.json" "$work/site/latest/download/"
 }
+# A development build, as the workflow publishes it.
+development() {
+    local at="$work/site/download/development-build"
+    mkdir -p "$at"
+    cp "$2"/txtPromto-* "$at/"
+    packaging/latest.sh "$version" "$at" "$1"
+    for file in "$at"/txtPromto-*; do mv "$file" "$at/build-$1-${file##*/}"; done
+}
+# Which of the two the app follows. A development build follows its own kind.
+follow_development() {
+    mkdir -p "$HOME/.local/share/txtpromto"
+    echo "{\"development_builds\": $1, \"last_version\": \"0.0.1\"}" > "$HOME/.local/share/txtpromto/settings.json"
+}
+follow_development false
 release "$version" "$dist"
 port=8764
 python3 -m http.server "$port" --bind 127.0.0.1 --directory "$work/site" 2>/dev/null &
@@ -92,6 +106,24 @@ check "the app opens again" window
 sleep 3
 import -window root "$shots/update-done.png"
 check "with the same book" sh -c "xdotool search --onlyvisible --name 'txtPromto' getwindowname | grep -q ' · '"
+pkill -f "$app/txtpromto" || true
+check "it closes" no pgrep -f "$app/txtpromto"
+
+# A development build, with the same version and a higher number.
+development 900000 "$work/next/dist"
+echo old > "$app/pdfium-LICENSE"
+follow_development true
+"$app/txtpromto" "$PWD/tests/fixtures/tides.epub" &
+check "it downloads the development build" \
+    test -f "$HOME/.cache/txtpromto/updates/build-900000-txtPromto-linux-x86_64.tar.gz"
+sleep 3
+import -window root "$shots/development-ready.png"
+xdotool windowfocus --sync "$(window | head -1)"
+xdotool key ctrl+q
+check "closing the app installs that too" updated
+echo old > "$app/pdfium-LICENSE"
+sh -s -- --development < "$dist/install.sh"
+check "the installer can fetch it" updated
 export TXTPROMTO_RELEASES=http://127.0.0.1:1
 pkill -f "$app/txtpromto" || true
 

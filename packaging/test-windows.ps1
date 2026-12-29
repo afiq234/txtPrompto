@@ -44,6 +44,10 @@ Copy-Item $next "$site\download\v9.0.0\"
 $server = Start-Process python -ArgumentList '-m', 'http.server', '8765', '--bind', '127.0.0.1', '--directory', $site -PassThru -WindowStyle Hidden
 $env:TXTPROMTO_RELEASES = 'http://127.0.0.1:8765'
 
+# The app follows the releases here, also when it is a development build.
+New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\txtpromto" | Out-Null
+Set-Content -Encoding ascii "$env:LOCALAPPDATA\txtpromto\settings.json" '{"development_builds": false}'
+
 try {
     # Two clicks on the downloaded file, and nothing else.
     Start-Process $setup

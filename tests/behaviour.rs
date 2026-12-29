@@ -722,6 +722,45 @@ fn updates_are_looked_for_only_when_wanted() {
 }
 
 #[test]
+fn development_builds_are_announced() {
+    let mut s = state();
+    prefer(&mut s, Preference::DevelopmentBuilds(true));
+    assert_eq!(s.upgrade.phase, Phase::Unmanaged, "a copy built from source is left alone");
+    prefer(&mut s, Preference::DevelopmentBuilds(false));
+
+    s.upgrade.phase = Phase::Idle;
+    update(&mut s, Action::UpdateDue);
+    update(&mut s, Action::Upgrade(ready()));
+    assert_eq!(s.notice, None, "a release waits in the title bar");
+
+    // The release that was ready is not what is wanted now.
+    assert!(checks(&prefer(&mut s, Preference::DevelopmentBuilds(true))));
+    assert_eq!(s.upgrade.phase, Phase::Checking);
+    update(&mut s, Action::Upgrade(ready()));
+    assert_eq!(s.notice.take().as_deref(), Some("Version 9.0.0 is ready. Restart txtPromto to use it."));
+
+    // Changed while a download runs: what comes of that is dropped.
+    update(&mut s, Action::Upgrade(Phase::Downloading { version: "9.0.0".into(), percent: 5 }));
+    assert!(!checks(&prefer(&mut s, Preference::DevelopmentBuilds(false))), "one look at a time");
+    assert!(checks(&update(&mut s, Action::Upgrade(ready()))));
+    assert_eq!((s.notice.take(), &s.upgrade.phase), (None, &Phase::Checking));
+    update(&mut s, Action::Upgrade(Phase::Current));
+    assert_eq!(s.upgrade.phase, Phase::Current);
+}
+
+#[test]
+fn the_first_start_after_an_update_says_so() {
+    let mut s = state();
+    let mut start = |v: &str| {
+        let saves = update(&mut s, Action::Started(v.into())).iter().any(|e| matches!(e, Effect::SaveSettings));
+        (s.notice.take(), saves)
+    };
+    assert_eq!(start("0.2.0 build 56"), (None, true), "nothing to compare with yet");
+    assert_eq!(start("0.2.0 build 57"), (Some("Updated to version 0.2.0 build 57.".into()), true));
+    assert_eq!(start("0.2.0 build 57"), (None, false));
+}
+
+#[test]
 fn an_update_closes_the_app_and_comes_back_to_the_book() {
     let mut s = with_book(&[A]);
     assert!(!Cmd::InstallUpdate.enabled(&s));

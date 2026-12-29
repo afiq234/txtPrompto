@@ -325,7 +325,22 @@ impl SettingsView {
                 )
                 .item(
                     SettingItem::new(
-                        concat!("Version ", env!("CARGO_PKG_VERSION")),
+                        "Development builds",
+                        self.switch(
+                            |s| s.development_builds,
+                            |on| Action::Prefer(Preference::DevelopmentBuilds(on)),
+                            crate::upgrade::DEVELOPMENT,
+                        ),
+                    )
+                    .description(
+                        "Get every change as soon as it is built, before it is released. Some of it may not work yet. \
+                         After you switch this off, this copy stays until a newer version is released.",
+                    )
+                    .keywords(["update", "beta", "preview", "test"]),
+                )
+                .item(
+                    SettingItem::new(
+                        format!("Version {}", crate::upgrade::this()),
                         SettingField::<SharedString>::render(move |_, _, cx| {
                             let s = &upgrade.read(cx).state;
                             let p = cx.palette();
