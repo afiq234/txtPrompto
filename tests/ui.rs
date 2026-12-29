@@ -14,7 +14,7 @@ use txtpromto::{
     app,
     color::Rgb,
     data::Tables,
-    state::{Dialog, Face, Loading, Mode, Settings, State},
+    state::{Dialog, Face, Loading, Mode, Phase, Settings, State},
     ui::{model::AppModel, shell::Shell, style},
 };
 
@@ -106,15 +106,18 @@ impl Ui {
     }
 
     /// Draw until something is true, as the threads behind it need time.
+    #[track_caller]
     fn until(&mut self, what: &str, ok: impl Fn(&mut Self) -> bool) {
-        for _ in 0..600 {
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(60) {
             self.frame();
             if ok(self) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(8));
         }
-        panic!("waited too long for: {what}");
+        let notice = self.read(|s| s.notice.clone());
+        panic!("waited too long for: {what}. The app says: {notice:?}");
     }
 
     fn open(&mut self, name: &str) {
@@ -830,6 +833,7 @@ impl Ui {
         assert_eq!(self.selected(), words);
     }
 
+    #[track_caller]
     fn edit_done(&mut self) {
         self.until("the edit", |ui| ui.read(|s| {
             let e = &s.book.as_ref().unwrap().edit;
@@ -953,4 +957,21 @@ fn marks_comments_and_new_text_from_the_bar() {
     ui.press("escape");
     assert!(!ui.read(|s| s.book.as_ref().unwrap().edit.placing));
     std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn a_ready_update_shows_in_the_title_bar_and_settings() {
+    for width in [1280.0, 700.0] {
+        let mut ui = start_sized("daylight", width, 800.0, |_, _| {});
+        assert!(!ui.shows("Restart to Update"));
+        ui.act(Action::Upgrade(Phase::Ready { version: "9.0.0".into(), file: "/x/setup".into() }));
+        ui.shot(&format!("update-ready-{width}"));
+        assert!(ui.shows("Restart to Update"));
+        ui.act(Action::Cmd(Cmd::Settings));
+        ui.shot(&format!("update-settings-{width}"));
+        ui.act(Action::CloseDialog);
+        ui.click("Restart to Update");
+        assert!(ui.read(|s| matches!(s.upgrade.phase, Phase::Installing { .. })));
+        assert!(!ui.shows("Restart to Update"));
+    }
 }

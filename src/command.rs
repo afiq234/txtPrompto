@@ -5,7 +5,7 @@ use crate::{
     action::Cmd,
     data::Tables,
     doc::Kind,
-    state::{Face, State, Zoom},
+    state::{Face, Phase, State, Zoom},
 };
 
 impl Cmd {
@@ -57,6 +57,8 @@ impl Cmd {
         Self::Roadmap,
         Self::CommandPalette,
         Self::Shortcuts,
+        Self::CheckUpdates,
+        Self::InstallUpdate,
         Self::About,
         Self::Escape,
         Self::Quit,
@@ -97,6 +99,8 @@ impl Cmd {
             Self::ClearSelection => "Clear Selection",
             Self::CommandPalette => "Command Palette…",
             Self::Shortcuts => "Keyboard Shortcuts",
+            Self::CheckUpdates => "Check for Updates…",
+            Self::InstallUpdate => "Restart to Update",
             Self::About => "About txtPromto",
             Self::Escape => "Dismiss",
             Self::ToggleEdit => "Edit PDF",
@@ -149,6 +153,8 @@ impl Cmd {
             Self::Undo => pdf.is_some_and(|b| !b.edit.edits.is_empty()),
             Self::Redo => pdf.is_some_and(|b| !b.edit.undone.is_empty()),
             Self::SaveCopyAs => pdf.is_some_and(|b| !b.edit.edits.is_empty() || b.edit.copy.is_some()),
+            Self::CheckUpdates => !s.upgrade.phase.busy(),
+            Self::InstallUpdate => matches!(s.upgrade.phase, Phase::Ready { .. }),
             Self::NewChat => !s.chat.messages.is_empty(),
             Self::StopAnswer => s.chat.job.is_some(),
             _ => true,

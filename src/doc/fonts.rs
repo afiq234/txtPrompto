@@ -69,9 +69,12 @@ pub fn families() -> &'static [&'static str] {
 pub fn like(name: &str) -> Option<&'static str> {
     let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
     let name = name.split_once('+').map_or(name, |(_, n)| n);
-    let name = plain(name.split(['-', ',']).next()?);
-    let short = name.strip_suffix("psmt").or(name.strip_suffix("ps")).or(name.strip_suffix("mt")).unwrap_or(&name);
-    families().iter().copied().find(|f| [name.as_str(), short].contains(&plain(f).as_str()))
+    // A hyphen starts the style, but some families have one of their own.
+    let whole = [Some(name), name.rsplit_once(['-', ',']).map(|(n, _)| n), name.split(['-', ',']).next()];
+    whole.into_iter().flatten().map(plain).find_map(|name| {
+        let short = name.strip_suffix("psmt").or(name.strip_suffix("ps")).or(name.strip_suffix("mt")).unwrap_or(&name);
+        families().iter().copied().find(|f| [name.as_str(), short].contains(&plain(f).as_str()))
+    })
 }
 
 /// The file of the member of a family nearest to what is wanted.

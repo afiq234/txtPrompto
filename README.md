@@ -1,38 +1,127 @@
-# txtPromto
+<p align="center">
+  <img src="assets/icon/icon-256.png" width="128" alt="txtPromto icon">
+</p>
 
-A desktop reader with an assistant beside the page. Select what you don't
-understand and ask. Runs on Linux and Windows.
+<h1 align="center">txtPromto</h1>
 
-Opens PDF, EPUB, Markdown, text, HTML, and photos of pages.
+<p align="center">
+  <b>Read anything. Ask about what you don't understand, right beside the page.</b>
+</p>
 
-![txtPromto](docs/images/home.png)
+<p align="center">
+  <a href="#install"><b>Install</b></a> ·
+  <a href="#connect-a-model">Connect a model</a> ·
+  <a href="#make-it-yours">Make it yours</a> ·
+  <a href="#contribute">Contribute</a>
+</p>
+
+txtPromto is a desktop reader for Linux and Windows with an AI assistant built in.
+Open a book, a paper or a photo of a page. When a passage stops you, select it and
+ask. The answer appears next to the text, so you never lose your place or copy
+paragraphs into a chat window.
+
+It is written in Rust and developed in the open. Everyone is welcome to use it,
+report what breaks and help build it.
+
+![The home screen of txtPromto](docs/images/home.png)
 
 ## Install
 
-**Linux:** `scripts/install-linux.sh` builds it and adds it to your apps list and
-desktop. `scripts/install-linux.sh --uninstall` removes it.
+| Your computer | Get it |
+|---|---|
+| **Windows** 10 or 11 | **[Download the installer](https://github.com/afiq234/txtPrompto/releases/latest/download/txtPromto-Setup-x64.exe)** and open it |
+| **Linux**, any distribution | Run the command below |
+| **Ubuntu, Debian, Mint** | Or **[download the .deb package](https://github.com/afiq234/txtPrompto/releases/latest/download/txtPromto-linux-amd64.deb)** and open it |
 
-**Windows:** unzip `dist/txtPromto-windows.zip` and run `txtPromto.exe`, keeping
-`pdfium.dll` beside it. For shortcuts, run
-`powershell -ExecutionPolicy Bypass -File install.ps1`. The program is not
-signed, so SmartScreen may warn. `scripts/build-windows.sh` makes the zip on Linux.
+For 64-bit Intel and AMD computers. Every version is on the
+[releases page](https://github.com/afiq234/txtPrompto/releases).
+
+### Windows
+
+Open `txtPromto-Setup-x64.exe`. It installs for your user, with no questions and no
+administrator password, adds shortcuts to the desktop and the Start menu, and opens
+txtPromto.
+
+The installer is not signed yet, so Windows may say "Windows protected your PC". Choose
+**More info**, then **Run anyway**.
+
+To remove it, go to **Settings › Apps › Installed apps**.
+
+### Linux
+
+```sh
+curl -fsSL https://github.com/afiq234/txtPrompto/releases/latest/download/install.sh | sh
+```
+
+This installs for your user, without `sudo`, and adds txtPromto to your apps list and
+desktop. It needs a system from 2022 or later, such as Ubuntu 22.04. To remove it:
+
+```sh
+curl -fsSL https://github.com/afiq234/txtPrompto/releases/latest/download/install.sh | sh -s -- --uninstall
+```
+
+If you prefer the package, download it and run:
+
+```sh
+sudo apt install ./txtPromto-linux-amd64.deb
+```
+
+### Updates
+
+txtPromto looks for a new version when it starts and every four hours. It downloads it in
+the background, checks it, and installs it when you close the app. To have it at once,
+choose **Restart to Update** at the top of the window; your book opens again. The `.deb`
+package updates only with that button, because it needs your password.
+
+You can switch this off in **Settings › General**, or look yourself with
+**Help › Check for Updates**.
+
+## The best part
+
+**You choose the AI.** Use the Claude, Codex or Grok command-line tool you are
+already signed in to, add an API key, or run a model on your own computer with
+Ollama or LM Studio. With a model that runs locally, the pages you ask about stay
+on your machine.
+
+## What it does
+
+- **Opens what you read:** PDF, EPUB, Markdown, plain text, HTML, and images of
+  pages (PNG, JPEG, WebP).
+- **Helps with a passage:** select text, then Explain, Simplify, Define or
+  Translate it, or ask your own question.
+- **Helps with a page:** get a walkthrough, a summary, or a short quiz to check
+  that you understood it.
+- **Reads scans:** a vision model transcribes pictures of pages into text you can
+  select and search. You can export the text as Markdown.
+- **Is easy on the eyes:** four themes, from Daylight to Midnight, recolour the
+  page too, PDFs included. The look can follow a light sensor, or the time of day
+  if there isn't one.
+- **Draws a roadmap:** what to learn first in a book, and where it leads.
+- **Edits PDFs:** change, add and mark text, in a copy. Your file is never changed.
+- **Remembers:** each book keeps its conversations with the assistant.
+- **Keeps you focused:** search, a table of contents, a clean text view and a
+  full-screen focus mode.
 
 ## Connect a model
 
-Pick one from the menu under the question box. It says what is missing.
+You can read without a model. To ask questions, set up one of these and pick it from
+the menu under the question box.
 
-| Choice | How it connects | Set up |
+| Choice | Runs through | Set up |
 |---|---|---|
-| Claude | Claude Code on this computer | `claude auth login` |
-| GPT (Codex) | Codex on this computer | `npm i -g @openai/codex`, then `codex login` |
-| Grok | Grok CLI on this computer | `npm i -g @xai-official/grok`, then `grok login` |
-| Ollama, LM Studio | A server on this computer | Start it and download a model |
-| Claude, OpenAI, xAI API | The provider's web API | A key, or `ant auth login` for Claude |
+| Claude | Claude Code | Install it, then `claude auth login` |
+| GPT (Codex) | Codex CLI | `npm i -g @openai/codex`, then `codex login` |
+| Grok | Grok CLI | `npm i -g @xai-official/grok`, then `grok login` |
+| Ollama | Your computer | Start it, then pull a model, such as `ollama pull qwen3-vl` |
+| LM Studio | Your computer | Load a model and start its local server |
+| Claude API | Web API | Set `ANTHROPIC_API_KEY`, or run `ant auth login` |
+| OpenAI API | Web API | Set `OPENAI_API_KEY` |
+| xAI API | Web API | Set `XAI_API_KEY` |
 
-Keys come from the environment, or from `~/.config/txtpromto/keys.env` with lines
-like `OPENAI_API_KEY=...`. Make that file readable only by you.
+Keys can also be in `~/.config/txtpromto/keys.env` (`%APPDATA%\txtpromto\keys.env` on
+Windows), with lines like `OPENAI_API_KEY=...`. Make that file readable only by you.
 
-Except with Ollama and LM Studio, the page text or image you ask about goes to
+Except with Ollama and LM Studio, the text or page image you ask about is sent to
 that provider.
 
 ## Sessions
@@ -96,25 +185,38 @@ Liberation Sans, and the settings say so.
 
 Every command is also in the menus and in the command palette (Ctrl+Shift+P).
 
-## Change how it behaves
+## Useful shortcuts
 
-Tables hold what the settings don't. Copy a table from `assets/tables/` to `~/.config/txtpromto/`
-(`%APPDATA%\txtpromto` on Windows), and keep only the rows you change. Rows are
-matched by `id`.
-
-| Table | Holds |
+| Keys | Action |
 |---|---|
-| `providers.toml` | Models and how to reach them |
-| `assists.toml` | Explain, Simplify and the other buttons, with their prompts |
-| `themes.toml` | Colours of the app and the page |
-| `light.toml` | Which look suits which light or hour |
-| `keys.toml` | Shortcuts |
-| `menus.toml` | The menu bar |
+| Ctrl+O | Open a file |
+| Ctrl+E | Explain the selected text |
+| Ctrl+L | Jump to the question box |
+| Ctrl+F | Search the book |
+| Ctrl+J | Show or hide the assistant |
+| Ctrl+T | Switch between the original page and clean text |
+| Ctrl+M | Open the roadmap |
+| Ctrl+Shift+E | Edit a PDF |
+| Ctrl+Shift+P | Every command |
+| F11 | Focus mode |
 
-In the code, `State` is plain data, `update(state, action)` changes it and returns
-effects, and `Runtime` carries those out. Views only read state and dispatch actions.
-The interface uses GPUI, and its reusable components are in `crates/kit`. See
-[docs/ui-architecture.md](docs/ui-architecture.md).
+## Make it yours
+
+Models, prompts, themes, light levels and shortcuts are plain TOML tables, so you
+can change them without touching the code. Copy a file from
+[`assets/tables`](assets/tables) into `~/.config/txtpromto/` on Linux or
+`%APPDATA%\txtpromto\` on Windows, and edit it there.
+
+For example, a new assistant button is a few lines in `assists.toml`:
+
+```toml
+[[row]]
+id = "example"
+label = "Give an example"
+on = ["selection"]
+context = "page"
+prompt = "Give me one everyday example of this idea:\n\n{selection}"
+```
 
 ## Safety
 
@@ -135,10 +237,67 @@ Text in a book is untrusted: it can contain instructions meant for the model.
 - A longer paragraph grows into free space below it, but does not push the next one down.
 - Encrypted books (DRM) don't open.
 
-## Develop
+## Contribute
+
+You don't have to write Rust to help. Good places to start:
+
+- **Try it and tell us.** [Open an issue](https://github.com/afiq234/txtPrompto/issues)
+  about a bug, a book that displays badly, or something you wish it did.
+- **Improve the prompts, themes or shortcuts.** They live in
+  [`assets/tables`](assets/tables).
+- **Add a model provider.** A server that speaks the OpenAI chat format needs only
+  a new row in [`providers.toml`](assets/tables/providers.toml). Other kinds
+  belong in [`src/ai`](src/ai).
+- **Improve how files open.** PDF, EPUB and text handling is in
+  [`src/doc`](src/doc).
+- **Work on the interface.** It is in [`src/ui`](src/ui).
+- **Help more people run it.** macOS support is missing today.
+
+To send a change:
+
+1. Fork the repository and create a branch from `development`.
+2. Make your change, and add a test if it changes behaviour.
+3. Run `cargo test`. Add `-j2` if your computer is short on memory.
+4. Open a pull request that says what changed and why.
+
+For a large change, open an issue first so we can agree on the approach.
+
+### Build it yourself
+
+You need [Git](https://git-scm.com) and a current stable [Rust](https://rustup.rs). On
+Ubuntu, also `sudo apt install libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev`.
+
+```sh
+git clone https://github.com/afiq234/txtPrompto.git
+cd txtPrompto
+cargo run --release -- tests/fixtures/tides.epub
+```
+
+`scripts/install-linux.sh` builds it and installs the result.
+
+### Test it
 
 `cargo test --workspace` runs everything, including the interface without a window.
 On a computer with little memory add `-j2`. `cargo run -p promto-kit --example gallery`
 shows the components. Set
 `TXTPROMTO_SHOTS=folder` to save pictures of each step. To try one model from a
 terminal: `cargo run --release --example ask -- claude`.
+
+### Release a version
+
+1. Raise `version` in `Cargo.toml` on `development`.
+2. Merge `development` into `main`.
+
+GitHub then tests it on Linux and Windows, installs, updates and removes it there, and
+publishes the [release](https://github.com/afiq234/txtPrompto/releases). Installed copies
+update themselves to it. A push to `main` with the same version releases nothing.
+
+### How the code fits together
+
+`State` is plain data. `update(state, action)` changes it and returns effects, and
+`Runtime` carries those effects out. The interface only reads the state and sends
+actions, so most behaviour can be tested without opening a window. The interface uses GPUI, and its
+reusable components are in `crates/kit`. See
+[docs/ui-architecture.md](docs/ui-architecture.md).
+
+If txtPromto helps you read, a star helps other readers find it.

@@ -19,3 +19,4 @@ pub mod runtime;
 pub mod state;
 pub mod ui;
 pub mod update;
+pub mod upgrade;

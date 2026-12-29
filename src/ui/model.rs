@@ -13,7 +13,7 @@ use crate::{
     data::Tables,
     doc::engine::{Shot, ToEngine},
     runtime::{self, Runtime},
-    state::{Settings, State},
+    state::{Phase, Settings, State},
     update::update,
 };
 
@@ -68,6 +68,13 @@ impl AppModel {
         self.persist
     }
 
+    /// Keep this copy up to date, if an installer put it here.
+    pub fn watch_updates(&mut self) {
+        if self.runtime.watch_updates() {
+            self.state.upgrade.phase = Phase::Idle;
+        }
+    }
+
     /// Take in whatever other threads have sent.
     pub fn pump(&mut self, cx: &mut Context<Self>) {
         while let Ok(action) = self.runtime.rx.try_recv() {
@@ -101,6 +108,8 @@ impl AppModel {
         if let Some(before) = self.state.light.backlight_before.take() {
             let _ = crate::light::set_backlight(before);
         }
+        // Last: the new version may open before this one is gone.
+        self.runtime.upgrade(&self.state);
     }
 }
 

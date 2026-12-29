@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=txtPromto
+GenericName=Document Reader
+Comment=Read books and documents with an assistant beside the page
+Exec=txtpromto %f
+Icon=txtpromto
+Terminal=false
+Categories=Office;Viewer;
+Keywords=txtprompto;prompto;promto;pdf;epub;ebook;book;reader;ai;claude;
+MimeType=application/pdf;application/epub+zip;text/markdown;text/plain;
+StartupWMClass=txtpromto

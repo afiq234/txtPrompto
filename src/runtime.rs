@@ -22,7 +22,8 @@ use crate::{
         engine::{Engine, FromEngine, Shot, ToEngine},
     },
     light,
-    state::{BookMemory, Settings, State},
+    state::{BookMemory, Phase, Settings, State},
+    upgrade::{self, Installed},
 };
 
 /// Called from any thread when there is something to receive.
@@ -51,6 +52,8 @@ pub struct Runtime {
     pub shots: Receiver<(String, Shot, Picture)>,
     pub engine: Engine,
     running: HashMap<u64, Cancel>,
+    /// This copy, if it can replace itself.
+    installed: Option<Installed>,
 }
 
 impl Runtime {
@@ -88,7 +91,35 @@ impl Runtime {
             let out = bus.clone();
             std::thread::spawn(move || light::watch(clock, |r| out.send(Action::Light(r))));
         }
-        Self { bus, rx, shots, engine, running: HashMap::new() }
+        Self { bus, rx, shots, engine, running: HashMap::new(), installed: None }
+    }
+
+    /// Look for new versions from now on. False if this copy cannot be replaced.
+    pub fn watch_updates(&mut self) -> bool {
+        self.installed = Installed::find();
+        if self.installed.is_some() {
+            let bus = self.bus.clone();
+            std::thread::spawn(move || {
+                // Opening the app comes first.
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                while bus.send(Action::UpdateDue) {
+                    std::thread::sleep(upgrade::EVERY);
+                }
+            });
+        }
+        self.installed.is_some()
+    }
+
+    /// Put a downloaded version in place, as the last thing the app does.
+    pub fn upgrade(&self, state: &State) {
+        let (file, restart) = match &state.upgrade.phase {
+            Phase::Ready { file, .. } if state.settings.auto_update => (file, false),
+            Phase::Installing { file, .. } if state.upgrade.restart => (file, true),
+            _ => return,
+        };
+        if let Some(Err(e)) = self.installed.as_ref().map(|i| i.finish(file, restart)) {
+            eprintln!("txtpromto: could not start the update: {e}");
+        }
     }
 
     /// Wait for the edited copy to be on disk, as the app is about to end.
@@ -203,6 +234,23 @@ impl Runtime {
                         bus.send(Action::Notice(e));
                     }
                 });
+            }
+            Effect::CheckUpdate => {
+                if let Some(installed) = self.installed.clone() {
+                    let bus = self.bus.clone();
+                    std::thread::spawn(move || {
+                        let end = installed.fetch(&mut |phase| {
+                            bus.send(Action::Upgrade(phase));
+                        });
+                        bus.send(Action::Upgrade(end.unwrap_or_else(Phase::Failed)));
+                    });
+                }
+            }
+            Effect::PrepareUpdate(file) => {
+                if let Some(installed) = self.installed.clone() {
+                    let bus = self.bus.clone();
+                    std::thread::spawn(move || bus.send(Action::UpdatePrepared(installed.prepare(&file))));
+                }
             }
             Effect::Host(request) => return Some(request),
         }

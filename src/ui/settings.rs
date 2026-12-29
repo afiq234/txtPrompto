@@ -25,7 +25,7 @@ use crate::{
     action::{Action, Cmd, Preference},
     color::Rgb,
     menu::MODES,
-    state::{Loading, Settings, State},
+    state::{Loading, Phase, Settings, State},
 };
 
 type FontList = SelectState<SearchableVec<SharedString>>;
@@ -305,6 +305,7 @@ impl SettingsView {
             )
             .default_value("butterflies");
         let preview = self.model.clone();
+        let upgrade = self.model.clone();
         let (folder, reset) = (self.model.clone(), self.model.clone());
         SettingPage::new("General").icon(icon("settings")).group(
             SettingGroup::new()
@@ -314,6 +315,40 @@ impl SettingsView {
                         self.switch(|s| s.restore_last, |on| Action::Prefer(Preference::RestoreLast(on)), false),
                     )
                     .description("Go on where you stopped when txtPromto starts."),
+                )
+                .item(
+                    SettingItem::new(
+                        "Update automatically",
+                        self.switch(|s| s.auto_update, |on| Action::Prefer(Preference::AutoUpdate(on)), true),
+                    )
+                    .description("Download new versions in the background and install them when txtPromto closes."),
+                )
+                .item(
+                    SettingItem::new(
+                        concat!("Version ", env!("CARGO_PKG_VERSION")),
+                        SettingField::<SharedString>::render(move |_, _, cx| {
+                            let s = &upgrade.read(cx).state;
+                            let p = cx.palette();
+                            let cmd = if Cmd::InstallUpdate.enabled(s) { Cmd::InstallUpdate } else { Cmd::CheckUpdates };
+                            let usable = cmd.enabled(s) && s.upgrade.phase != Phase::Unmanaged;
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .max_w(px(280.0))
+                                        .text_size(p.small())
+                                        .text_color(p.muted)
+                                        .child(s.upgrade.phase.to_string()),
+                                )
+                                .children(usable.then(|| {
+                                    chip("update-now", cmd.label().trim_end_matches('…'))
+                                        .on_click(on_click(&upgrade, move || Action::Cmd(cmd)))
+                                }))
+                        }),
+                    )
+                    .keywords(["update", "upgrade"]),
                 )
                 .item(
                     SettingItem::new("Loading animation", loading)

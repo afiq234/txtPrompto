@@ -16,7 +16,7 @@ use txtpromto::{
     },
     menu::{Edit, Entry, Run, menus},
     light::{Reading, Source, clock_lux},
-    state::{BookMemory, Dialog, Face, Mode, Selection, Settings, State},
+    state::{BookMemory, Dialog, Face, Mode, Phase, Selection, Settings, State},
     ui::keys::keystroke,
     update::{update, whole_text},
 };
@@ -690,4 +690,54 @@ fn only_the_pages_of_a_pdf_can_be_edited() {
     // Pressing Delete out of habit is no reason for a message.
     update(&mut s, Action::Cmd(Cmd::DeleteText));
     assert_eq!(s.notice, None);
+}
+
+fn checks(fx: &[Effect]) -> bool {
+    fx.iter().any(|e| matches!(e, Effect::CheckUpdate))
+}
+
+fn ready() -> Phase {
+    Phase::Ready { version: "9.0.0".into(), file: "/x/setup".into() }
+}
+
+#[test]
+fn updates_are_looked_for_only_when_wanted() {
+    let mut s = state();
+    assert!(!checks(&update(&mut s, Action::UpdateDue)), "a copy built from source is left alone");
+    s.upgrade.phase = Phase::Idle;
+    prefer(&mut s, Preference::AutoUpdate(false));
+    assert!(!checks(&update(&mut s, Action::UpdateDue)));
+    assert!(checks(&update(&mut s, Action::Cmd(Cmd::CheckUpdates))), "asking works all the same");
+    assert!(!checks(&update(&mut s, Action::Cmd(Cmd::CheckUpdates))), "one look at a time");
+    update(&mut s, Action::Upgrade(Phase::Current));
+    assert_eq!(s.notice.take().as_deref(), Some("This is the newest version."));
+
+    prefer(&mut s, Preference::AutoUpdate(true));
+    assert!(checks(&update(&mut s, Action::UpdateDue)));
+    update(&mut s, Action::Upgrade(Phase::Failed("No network".into())));
+    assert_eq!(s.notice, None, "nobody asked, so nobody is told");
+    assert!(checks(&update(&mut s, Action::UpdateDue)), "it tries again");
+    update(&mut s, Action::Upgrade(ready()));
+    assert!(!checks(&update(&mut s, Action::UpdateDue)), "there is one to install first");
+}
+
+#[test]
+fn an_update_closes_the_app_and_comes_back_to_the_book() {
+    let mut s = with_book(&[A]);
+    assert!(!Cmd::InstallUpdate.enabled(&s));
+    update(&mut s, Action::Upgrade(ready()));
+    assert!(Cmd::InstallUpdate.enabled(&s));
+
+    // The password was not given: everything is as before.
+    let fx = update(&mut s, Action::Cmd(Cmd::InstallUpdate));
+    assert!(matches!(&fx[..], [Effect::PrepareUpdate(f)] if f.ends_with("setup")));
+    let fx = update(&mut s, Action::UpdatePrepared(Err("No".into())));
+    assert!(fx.is_empty() && !s.upgrade.restart);
+    assert_eq!((s.notice.as_deref(), &s.upgrade.phase), (Some("No"), &ready()));
+
+    update(&mut s, Action::Cmd(Cmd::InstallUpdate));
+    let fx = update(&mut s, Action::UpdatePrepared(Ok(())));
+    assert!(matches!(fx.last(), Some(Effect::Host(HostRequest::Quit))));
+    assert!(s.upgrade.restart);
+    assert_eq!(s.settings.reopen, Some("/x/tides.pdf".into()));
 }

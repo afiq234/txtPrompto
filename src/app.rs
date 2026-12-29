@@ -67,6 +67,8 @@ fn start(file: Option<PathBuf>, cx: &mut App) {
             m.dispatch(Action::Notice(problems.join("\n")), cx);
         }
         m.probe(cx);
+        m.watch_updates();
+        let reopen = m.state.settings.reopen.take();
         let set = &m.state.settings;
         let last = set.recent.first().filter(|_| set.restore_last).map(|r| r.path.clone());
         if set.backlight {
@@ -74,7 +76,7 @@ fn start(file: Option<PathBuf>, cx: &mut App) {
         }
         // Relative to where the command was typed.
         let file = file.map(|p| std::path::absolute(&p).unwrap_or(p));
-        if let Some(path) = file.or(last.filter(|p| p.exists())) {
+        if let Some(path) = file.or(reopen.or(last).filter(|p| p.exists())) {
             m.dispatch(Action::OpenPath(path), cx);
         }
     });

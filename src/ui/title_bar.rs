@@ -2,11 +2,11 @@
 //! middle, and how things look on the right.
 
 use gpui_kit::{
-    component::{Selectable, TitleBar as WindowBar, WindowExt, popover::Popover},
+    component::{Selectable, TitleBar as WindowBar, WindowExt, button::ButtonVariants, popover::Popover},
     prelude::*,
     *,
 };
-use promto_kit::{ActivePalette, MenuBar, icon, icon_button};
+use promto_kit::{ActivePalette, MenuBar, chip, icon, icon_button};
 
 use super::{
     keys,
@@ -127,6 +127,15 @@ impl Render for TitleBar {
                         .items_center()
                         .pr_2()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .children(Cmd::InstallUpdate.enabled(s).then(|| {
+                            let words = Cmd::InstallUpdate.label();
+                            let button = if roomy {
+                                chip("install-update", words).primary().tooltip(s.upgrade.phase.to_string())
+                            } else {
+                                icon_button("install-update", "download", words)
+                            };
+                            button.on_click(on_click(model, || Action::Cmd(Cmd::InstallUpdate)))
+                        }))
                         .child(
                             Popover::new("look")
                                 .anchor(Anchor::TopRight)
