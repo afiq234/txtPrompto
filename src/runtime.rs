@@ -238,8 +238,9 @@ impl Runtime {
             Effect::CheckUpdate => {
                 if let Some(installed) = self.installed.clone() {
                     let bus = self.bus.clone();
+                    let development = state.settings.development_builds;
                     std::thread::spawn(move || {
-                        let end = installed.fetch(&mut |phase| {
+                        let end = installed.fetch(development, &mut |phase| {
                             bus.send(Action::Upgrade(phase));
                         });
                         bus.send(Action::Upgrade(end.unwrap_or_else(Phase::Failed)));

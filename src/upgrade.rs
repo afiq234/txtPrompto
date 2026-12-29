@@ -4,6 +4,10 @@
 //! and SHA-256 of each file. A newer file is downloaded in the background,
 //! checked, and handed to the same installer a person would run. Copies that
 //! no installer put in place, such as one built from source, are left alone.
+//!
+//! Those who want to try changes early follow the development builds instead.
+//! Every merge to `development` replaces the files of one pre-release. Its
+//! version stays the same between merges, so the number of the build decides.
 
 use std::{
     collections::BTreeMap,
@@ -20,8 +24,29 @@ use crate::state::Phase;
 
 pub const RELEASES: &str = "https://github.com/afiq234/txtPrompto/releases";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The number GitHub gave the build this copy came from, if it came from there.
+const BUILD: Option<&str> = option_env!("TXTPROMTO_BUILD");
+/// This copy was itself published as a development build.
+pub const DEVELOPMENT: bool = option_env!("TXTPROMTO_DEVELOPMENT").is_some();
+/// The pre-release with the newest development build. Not called `development`:
+/// a tag with the name of a branch makes that name ambiguous to Git.
+const DEVELOPMENT_TAG: &str = "development-build";
 /// How long between two looks for a new version.
 pub const EVERY: Duration = Duration::from_secs(4 * 60 * 60);
+
+fn build() -> u64 {
+    BUILD.and_then(|b| b.parse().ok()).unwrap_or(0)
+}
+
+/// What to call a version in front of people.
+fn name(version: &str, build: u64) -> String {
+    if build == 0 { version.into() } else { format!("{version} build {build}") }
+}
+
+/// What this copy is called.
+pub fn this() -> String {
+    name(VERSION, build())
+}
 
 /// How this copy came to be here, which decides how to replace it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,9 +87,10 @@ impl Installed {
     }
 
     /// Look for a newer version and download it. Ends in `Current` or `Ready`.
-    pub fn fetch(&self, tell: &mut dyn FnMut(Phase)) -> Result<Phase, String> {
+    pub fn fetch(&self, development: bool, tell: &mut dyn FnMut(Phase)) -> Result<Phase, String> {
         let dir = dirs::cache_dir().ok_or("There is no folder for downloads")?.join("txtpromto").join("updates");
-        fetch(&self.releases, self.kind, VERSION, &dir, tell)
+        let have = if development { Have::Build(build()) } else { Have::Version(VERSION) };
+        fetch(&self.releases, self.kind, have, &dir, tell)
     }
 
     /// What has to succeed while the app is still open. Only a package asks
@@ -148,6 +174,9 @@ fn kind_at(exe: &Path, data: Option<&Path>) -> Option<Kind> {
 #[derive(Deserialize)]
 struct Latest {
     version: String,
+    /// Only development builds are told apart by it.
+    #[serde(default)]
+    build: u64,
     files: BTreeMap<String, Asset>,
 }
 
@@ -164,10 +193,17 @@ fn version(text: &str) -> Option<[u32; 3]> {
     parts.next().is_none().then_some(out)
 }
 
-pub fn fetch(
+/// What is here now, in the terms of the releases it is compared with.
+#[derive(Clone, Copy)]
+enum Have<'a> {
+    Version(&'a str),
+    Build(u64),
+}
+
+fn fetch(
     releases: &str,
     kind: Kind,
-    have: &str,
+    have: Have,
     dir: &Path,
     tell: &mut dyn FnMut(Phase),
 ) -> Result<Phase, String> {
@@ -179,28 +215,44 @@ pub fn fetch(
         .new_agent();
     let get = |url: String| agent.get(url).call().map_err(|e| format!("Could not look for updates: {e}"));
 
-    let latest: Latest = get(format!("{releases}/latest/download/latest.json"))?
+    let list = match have {
+        Have::Version(_) => format!("{releases}/latest/download/latest.json"),
+        Have::Build(_) => format!("{releases}/download/{DEVELOPMENT_TAG}/latest.json"),
+    };
+    let latest: Latest = get(list)?
         .body_mut()
         .read_json()
         .map_err(|e| format!("The list of releases could not be read: {e}"))?;
     let new = version(&latest.version).ok_or("The newest release has no proper version")?;
-    if Some(new) <= version(have) {
+    let newer = match have {
+        Have::Version(have) => Some(new) > version(have),
+        Have::Build(have) => latest.build > have,
+    };
+    if !newer {
         return Ok(Phase::Current);
     }
     // Written out again from numbers: it becomes part of a path.
-    let tag = new.map(|n| n.to_string()).join(".");
-    let name = kind.file();
-    let asset = latest.files.get(name).ok_or_else(|| format!("Version {tag} has no {name} yet"))?;
+    let number = new.map(|n| n.to_string()).join(".");
+    let file = kind.file();
+    let (tag, start, from) = match have {
+        Have::Version(_) => (number.clone(), format!("{number}-"), format!("v{number}/{file}")),
+        Have::Build(_) => {
+            // The files of one build never take the place of another's, so a
+            // download that has begun is not mixed up by the next merge.
+            let start = format!("build-{}-", latest.build);
+            (name(&number, latest.build), start.clone(), format!("{DEVELOPMENT_TAG}/{start}{file}"))
+        }
+    };
+    let asset = latest.files.get(file).ok_or_else(|| format!("Version {tag} has no {file} yet"))?;
 
     let io = |e: std::io::Error| format!("The update could not be saved: {e}");
     std::fs::create_dir_all(dir).map_err(io)?;
-    let start = format!("{tag}-");
     for old in std::fs::read_dir(dir).map_err(io)?.flatten() {
         if !old.file_name().to_string_lossy().starts_with(&start) {
             let _ = std::fs::remove_file(old.path());
         }
     }
-    let file = dir.join(format!("{start}{name}"));
+    let file = dir.join(format!("{start}{file}"));
     let ready = Phase::Ready { version: tag.clone(), file: file.clone() };
     if std::fs::File::open(&file).is_ok_and(|f| copy(f, None, &mut |_| {}).is_ok_and(|sum| sum == asset.sha256)) {
         return Ok(ready);
@@ -208,7 +260,7 @@ pub fn fetch(
 
     let mut percent = 0;
     tell(Phase::Downloading { version: tag.clone(), percent });
-    let body = get(format!("{releases}/download/v{tag}/{name}"))?.into_body().into_reader();
+    let body = get(format!("{releases}/download/{from}"))?.into_body().into_reader();
     // Two open windows may both be downloading.
     let part = dir.join(format!("{start}{}.part", std::process::id()));
     let sum = std::fs::File::create(&part).and_then(|out| {
@@ -300,6 +352,21 @@ mod tests {
         ])
     }
 
+    /// The same for a development build.
+    fn development(build: u64, body: &[u8]) -> String {
+        let sum = copy(body, None, &mut |_| {}).unwrap();
+        let name = Kind::Linux.file();
+        let list = serde_json::json!({
+            "version": "0.2.0",
+            "build": build,
+            "files": { name: { "size": body.len(), "sha256": sum } },
+        });
+        serve(vec![
+            ("/download/development-build/latest.json".into(), list.to_string().into_bytes()),
+            (format!("/download/development-build/build-{build}-{name}"), body.to_vec()),
+        ])
+    }
+
     fn folder(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("txtpromto-upgrade-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -324,7 +391,7 @@ mod tests {
         let body = vec![7; 300_000];
         let at = release("0.10.0", &body, &body);
         let mut seen = Vec::new();
-        let got = fetch(&at, Kind::Linux, "0.9.0", &dir, &mut |p| seen.push(p)).unwrap();
+        let got = fetch(&at, Kind::Linux, Have::Version("0.9.0"), &dir, &mut |p| seen.push(p)).unwrap();
         let Phase::Ready { version, file } = got.clone() else { panic!("{got:?}") };
         assert_eq!((version.as_str(), std::fs::read(&file).unwrap()), ("0.10.0", body));
         assert!(matches!(seen.last(), Some(Phase::Downloading { percent: 100, .. })));
@@ -332,7 +399,7 @@ mod tests {
 
         // The next start finds it there.
         seen.clear();
-        assert_eq!(fetch(&at, Kind::Linux, "0.9.0", &dir, &mut |p| seen.push(p)), Ok(got));
+        assert_eq!(fetch(&at, Kind::Linux, Have::Version("0.9.0"), &dir, &mut |p| seen.push(p)), Ok(got));
         assert!(seen.is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -342,8 +409,30 @@ mod tests {
         let dir = folder("same");
         for have in ["0.2.0", "0.2.1", "1.0.0"] {
             let at = release("0.2.0", b"x", b"x");
-            assert_eq!(fetch(&at, Kind::Linux, have, &dir, &mut |_| {}), Ok(Phase::Current), "{have}");
+            assert_eq!(fetch(&at, Kind::Linux, Have::Version(have), &dir, &mut |_| {}), Ok(Phase::Current), "{have}");
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn development_builds_go_by_their_number() {
+        let dir = folder("development");
+        std::fs::write(dir.join("build-5-old"), "old").unwrap();
+        let at = development(57, b"new");
+        for have in [57, 58] {
+            assert_eq!(fetch(&at, Kind::Linux, Have::Build(have), &dir, &mut |_| {}), Ok(Phase::Current));
+        }
+        // A copy built by hand has no number, so any build is newer.
+        for have in [56, 0] {
+            let got = fetch(&at, Kind::Linux, Have::Build(have), &dir, &mut |_| {}).unwrap();
+            let Phase::Ready { version, file } = got else { panic!("{got:?}") };
+            assert_eq!((version.as_str(), std::fs::read(&file).unwrap()), ("0.2.0 build 57", b"new".to_vec()));
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        // The two kinds of release do not see each other.
+        assert!(fetch(&at, Kind::Linux, Have::Version("0.1.0"), &dir, &mut |_| {}).is_err());
+        let release = release("9.0.0", b"x", b"x");
+        assert!(fetch(&release, Kind::Linux, Have::Build(1), &dir, &mut |_| {}).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -352,12 +441,12 @@ mod tests {
         let dir = folder("wrong");
         for body in [&b"evil"[..], b"goo", b"good and then some"] {
             let at = release("9.0.0", b"good", body);
-            assert!(fetch(&at, Kind::Linux, "0.1.0", &dir, &mut |_| {}).is_err());
+            assert!(fetch(&at, Kind::Linux, Have::Version("0.1.0"), &dir, &mut |_| {}).is_err());
             assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         }
         // No such file for this system, and no release at all.
-        assert!(fetch(&release("9.0.0", b"x", b"x"), Kind::Deb, "0.1.0", &dir, &mut |_| {}).is_err());
-        assert!(fetch(&serve(vec![]), Kind::Linux, "0.1.0", &dir, &mut |_| {}).is_err());
+        assert!(fetch(&release("9.0.0", b"x", b"x"), Kind::Deb, Have::Version("0.1.0"), &dir, &mut |_| {}).is_err());
+        assert!(fetch(&serve(vec![]), Kind::Linux, Have::Version("0.1.0"), &dir, &mut |_| {}).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -3,7 +3,8 @@
 #
 #   curl -fsSL https://github.com/afiq234/txtPrompto/releases/latest/download/install.sh | sh
 #
-# With "| sh -s -- --uninstall" it removes it again. The app runs the copy of
+# With "| sh -s -- --development" it installs the newest development build, and
+# with "| sh -s -- --uninstall" it removes it again. The app runs the copy of
 # this script inside a release with --update to replace itself.
 set -eu
 
@@ -80,8 +81,8 @@ main() {
 
     case "$mode" in
         --uninstall) uninstall; return ;;
-        "" | --update) ;;
-        *) fail "unknown option $mode. Use --uninstall to remove it, or no option to install." ;;
+        "" | --update | --development) ;;
+        *) fail "unknown option $mode. Use --uninstall to remove it, --development for the newest build, or no option to install." ;;
     esac
     [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] ||
         fail "there is no download for $(uname -s) on $(uname -m). See the README to build it."
@@ -93,11 +94,18 @@ main() {
         tmp="$(mktemp -d)"
         trap 'rm -rf "$tmp"' EXIT
         echo "Downloading txtPromto"
-        get "$releases/latest/download/latest.json" "$tmp/latest.json" -sS
+        list="$releases/latest/download"
+        [ "$mode" != --development ] || list="$releases/download/development-build"
+        get "$list/latest.json" "$tmp/latest.json" -sS
         version="$(sed -n 's/^ *"version": "\([0-9.]*\)".*/\1/p' "$tmp/latest.json")"
         sum="$(sed -n "s/^ *\"$archive\": .*\"sha256\": \"\([0-9a-f]*\)\".*/\1/p" "$tmp/latest.json")"
         [ -n "$version" ] && [ -n "$sum" ] || fail "the list of releases could not be read."
-        get "$releases/download/v$version/$archive" "$tmp/$archive" -#
+        from="$releases/download/v$version/$archive"
+        if [ "$mode" = --development ]; then
+            build="$(sed -n 's/^ *"build": \([0-9]*\).*/\1/p' "$tmp/latest.json")"
+            from="$list/build-$build-$archive"
+        fi
+        get "$from" "$tmp/$archive" -#
         echo "$sum  $tmp/$archive" | sha256sum -c - >/dev/null || fail "the download was damaged. Please try again."
         tar -xzf "$tmp/$archive" -C "$tmp"
         install_from "$tmp/txtpromto"

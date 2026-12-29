@@ -406,6 +406,7 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
                 recent: old.recent,
                 sidebar_open: old.sidebar_open,
                 assistant_open: old.assistant_open,
+                last_version: old.last_version,
                 ..Settings::default()
             };
             if let Some(before) = s.light.backlight_before.take() {
@@ -415,6 +416,15 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
             fx.push(Effect::SaveSettings);
         }
 
+        Action::Started(version) => {
+            let before = std::mem::replace(&mut s.settings.last_version, version.clone());
+            if before != version {
+                fx.push(Effect::SaveSettings);
+                if !before.is_empty() {
+                    s.notice = Some(format!("Updated to version {version}."));
+                }
+            }
+        }
         Action::UpdateDue => {
             let idle = matches!(s.upgrade.phase, Phase::Idle | Phase::Current | Phase::Failed(_));
             if s.settings.auto_update && idle {
@@ -422,7 +432,18 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
                 fx.push(Effect::CheckUpdate);
             }
         }
+        Action::Upgrade(phase) if !phase.busy() && std::mem::take(&mut s.upgrade.stale) => {
+            s.upgrade.phase = Phase::Checking;
+            fx.push(Effect::CheckUpdate);
+        }
         Action::Upgrade(phase) => {
+            // Whoever tries every build wants to know that there is one.
+            if s.settings.development_builds
+                && let Phase::Ready { version, .. } = &phase
+            {
+                s.notice = Some(format!("Version {version} is ready. Restart txtPromto to use it."));
+                s.upgrade.asked = false;
+            }
             if !phase.busy() && std::mem::take(&mut s.upgrade.asked) {
                 s.notice = Some(phase.to_string());
             }
@@ -1049,6 +1070,18 @@ fn prefer(s: &mut State, choice: Preference, fx: &mut Vec<Effect>) {
         Preference::LineHeight(v) => set.line_height = v.clamp(1.2, 2.2),
         Preference::RestoreLast(on) => set.restore_last = on,
         Preference::AutoUpdate(on) => set.auto_update = on,
+        Preference::DevelopmentBuilds(on) => {
+            set.development_builds = on;
+            match s.upgrade.phase {
+                Phase::Unmanaged | Phase::Installing { .. } => {}
+                Phase::Checking | Phase::Downloading { .. } => s.upgrade.stale = true,
+                // Also forgets a version of the other kind that was ready.
+                _ => {
+                    s.upgrade.phase = Phase::Checking;
+                    fx.push(Effect::CheckUpdate);
+                }
+            }
+        }
         Preference::Loading(how) => set.loading = how,
     }
     settle_theme(s, fx);

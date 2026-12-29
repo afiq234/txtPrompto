@@ -79,6 +79,7 @@ fn start(file: Option<PathBuf>, cx: &mut App) {
         if let Some(path) = file.or(reopen.or(last).filter(|p| p.exists())) {
             m.dispatch(Action::OpenPath(path), cx);
         }
+        m.dispatch(Action::Started(crate::upgrade::this()), cx);
     });
 
     let icon = image::load_from_memory(include_bytes!("../assets/icon/icon-256.png"))

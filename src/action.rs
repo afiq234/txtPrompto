@@ -149,6 +149,8 @@ pub enum Action {
     ResetSettings,
 
     // New versions
+    /// The app has opened, as this version.
+    Started(String),
     /// Time to look, if the reader lets the app do so by itself.
     UpdateDue,
     Upgrade(Phase),
@@ -178,6 +180,7 @@ pub enum Preference {
     LineHeight(f32),
     RestoreLast(bool),
     AutoUpdate(bool),
+    DevelopmentBuilds(bool),
     Loading(Loading),
 }
 

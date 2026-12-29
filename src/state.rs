@@ -109,6 +109,8 @@ pub struct Upgrade {
     pub asked: bool,
     /// Open again once the new version is in place.
     pub restart: bool,
+    /// What is being looked for is no longer wanted: look again after it.
+    pub stale: bool,
 }
 
 /// Something shown over everything else until it is dismissed.
@@ -445,6 +447,10 @@ pub struct Settings {
     pub reopen: Option<PathBuf>,
     /// Look for new versions and install them when the app closes.
     pub auto_update: bool,
+    /// Follow every merge to `development` instead of the releases.
+    pub development_builds: bool,
+    /// The version that ran last, to tell when an update came in between.
+    pub last_version: String,
     pub loading: Loading,
     pub backlight: bool,
     pub dim: f32,
@@ -477,6 +483,8 @@ impl Default for Settings {
             restore_last: false,
             reopen: None,
             auto_update: true,
+            development_builds: crate::upgrade::DEVELOPMENT,
+            last_version: String::new(),
             loading: Loading::Butterflies,
             backlight: false,
             dim: 0.0,

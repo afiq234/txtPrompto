@@ -76,6 +76,20 @@ package updates only with that button, because it needs your password.
 You can switch this off in **Settings › General**, or look yourself with
 **Help › Check for Updates**.
 
+### Development builds
+
+To try changes before they are released, switch on **Settings › General › Development
+builds**. txtPromto then follows every merge to `development`, about half an hour after
+it, and tells you when a build is ready and when it is in place. Some of it may not work
+yet. To install the newest one on Linux:
+
+```sh
+curl -fsSL https://github.com/afiq234/txtPrompto/releases/download/development-build/install.sh | sh -s -- --development
+```
+
+A development build follows development builds from the start. On Windows, take the
+installer from the [development build](https://github.com/afiq234/txtPrompto/releases/tag/development-build).
+
 ## The best part
 
 **You choose the AI.** Use the Claude, Codex or Grok command-line tool you are
