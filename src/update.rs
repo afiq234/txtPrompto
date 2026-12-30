@@ -78,6 +78,7 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
                         jump: Some(page),
                         zoom: Zoom::Width,
                         scale: 1.0,
+                        room_for_two: true,
                         face: Face::Pages,
                         selection: None,
                         transcripts,
@@ -122,6 +123,11 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
         Action::ScaleSeen(scale) => {
             if let Some(b) = &mut s.book {
                 b.scale = scale;
+            }
+        }
+        Action::RoomForTwo(room) => {
+            if let Some(b) = &mut s.book {
+                b.room_for_two = room;
             }
         }
         Action::Select(sel) => {
@@ -508,8 +514,8 @@ fn command(s: &mut State, cmd: Cmd, fx: &mut Vec<Effect>) {
                 fx.push(Effect::Host(HostRequest::FocusPageBox));
             }
         }
-        Cmd::NextPage => go_to(s, page + 1),
-        Cmd::PrevPage => go_to(s, page.saturating_sub(1)),
+        Cmd::NextPage => go_to(s, s.next_page().unwrap_or(page)),
+        Cmd::PrevPage => go_to(s, s.prev_page().unwrap_or(page)),
         Cmd::FirstPage => go_to(s, 0),
         Cmd::LastPage => go_to(s, usize::MAX),
         Cmd::ZoomIn | Cmd::ZoomOut => {
@@ -527,6 +533,18 @@ fn command(s: &mut State, cmd: Cmd, fx: &mut Vec<Effect>) {
             if let Some(b) = &mut s.book {
                 b.zoom = if cmd == Cmd::FitWidth { Zoom::Width } else { Zoom::Page };
             }
+        }
+        Cmd::TwoPages => {
+            let Some(b) = s.book.as_mut().filter(|b| !b.is_flowing()) else { return };
+            s.settings.two_pages = !s.settings.two_pages;
+            if matches!(b.zoom, Zoom::Fixed(_)) {
+                // A size chosen for one page seldom suits two.
+                b.zoom = Zoom::Width;
+            }
+            if s.settings.two_pages && !b.room_for_two {
+                s.notice = Some("Two pages need more room. Widen the window or close a side panel.".into());
+            }
+            fx.push(Effect::SaveSettings);
         }
         Cmd::ToggleAssistant => {
             // In focus mode the panels are hidden, so asking for one leaves it.

@@ -107,7 +107,7 @@ impl Render for Toolbar {
             format!("{:.0}%", b.scale * 75.0)
         };
         let size = Button::new("zoom").ghost().small().compact().label(size).tooltip("Size");
-        let fit = [Cmd::FitWidth, Cmd::FitPage].map(|c| (c, c.checked(s)));
+        let fit = [Cmd::FitWidth, Cmd::FitPage, Cmd::TwoPages].map(|c| (c, c.checked(s)));
         let faces = [
             (Face::Pages, "file", "Read the original pages (Ctrl+T)"),
             (Face::Text, "text-align-start", "Read as clean text (Ctrl+T)"),

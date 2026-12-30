@@ -35,6 +35,7 @@ pub enum Cmd {
     ZoomOut,
     FitWidth,
     FitPage,
+    TwoPages,
     ToggleAssistant,
     WidenAssistant,
     ToggleSidebar,
@@ -96,6 +97,8 @@ pub enum Action {
     PageSeen(usize),
     SetZoom(Zoom),
     ScaleSeen(f32),
+    /// Whether two pages fit side by side, reported by the view.
+    RoomForTwo(bool),
     Select(Option<Selection>),
     Search(String),
     ShowTab(crate::state::Tab),
