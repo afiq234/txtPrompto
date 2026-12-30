@@ -118,7 +118,7 @@ on your machine.
   page too, PDFs included. The look can follow a light sensor, or the time of day
   if there isn't one.
 - **Shows two pages at once:** side by side like an open book, for PDFs and scans, where
-  the window has room (Ctrl+2).
+  the window has room (Ctrl+2, or the open book above the page).
 - **Turns pages like paper:** a page folds over when you go to another one. Switch it off
   in **Settings › General**.
 - **Draws a roadmap:** what to learn first in a book, and where it leads.

@@ -6,6 +6,7 @@
 
 ## 0.2.0
 
+- **A button for two pages.** Click the open book above the page to switch between one page and two.
 - **What's new.** After an update, txtPromto shows what changed. Find it again in Help › What's New.
 - **Focus magnifier.** Hold Ctrl to enlarge what is under the pointer and blur the rest of the page.
 - **Update reminders.** A popup says when a new version is ready. The round arrow at the top right restarts into it.

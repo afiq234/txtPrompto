@@ -13,6 +13,7 @@ use txtpromto::{
     ai::{AiEvent, Model, Status},
     app,
     color::Rgb,
+    command::hint,
     data::Tables,
     state::{Dialog, Face, Loading, Mode, Phase, Settings, State},
     ui::{model::AppModel, shell::Shell, style},
@@ -562,6 +563,13 @@ fn two_pages_side_by_side() {
         };
         let page = |ui: &mut Ui| ui.read(|s| s.book.as_ref().unwrap().page);
         assert!(place(&mut ui, 1).top() > place(&mut ui, 0).bottom(), "one under another at first");
+
+        // The button above the page and the keys do the same.
+        let button = ui.read(|s| hint(&s.tables, Cmd::TwoPages));
+        ui.click(&button);
+        assert!(ui.read(|s| s.settings.two_pages));
+        ui.click(&button);
+        assert!(!ui.read(|s| s.settings.two_pages));
 
         // The assistant is open, and there is still room for both.
         ui.press("secondary-2");
