@@ -16,7 +16,7 @@ use txtpromto::{
     },
     menu::{Edit, Entry, Run, menus},
     light::{Reading, Source, clock_lux},
-    state::{BookMemory, Dialog, Face, Loading, Mode, Phase, Selection, Settings, State},
+    state::{BookMemory, Dialog, Face, Loading, Mode, Nudge, Phase, Selection, Settings, State},
     ui::keys::keystroke,
     update::{update, whole_text},
 };
@@ -757,6 +757,35 @@ fn updates_are_looked_for_only_when_wanted() {
 }
 
 #[test]
+fn a_ready_update_is_announced_once_and_then_reminded_of() {
+    let timed = |fx: &[Effect]| fx.iter().any(|e| matches!(e, Effect::NudgeTimeout));
+    let mut s = state();
+    s.upgrade.phase = Phase::Idle;
+    assert!(!timed(&update(&mut s, Action::UpdateDue)));
+    let fx = update(&mut s, Action::Upgrade(ready()));
+    assert!(timed(&fx) && fx.iter().any(|e| matches!(e, Effect::SaveSettings)));
+    assert_eq!(s.upgrade.nudge, Some(Nudge::New));
+    update(&mut s, Action::DismissNudge);
+    assert_eq!((s.upgrade.nudge, &s.upgrade.phase), (None, &ready()));
+
+    // Hours later it is still not installed.
+    assert!(timed(&update(&mut s, Action::UpdateDue)));
+    assert_eq!(s.upgrade.nudge, Some(Nudge::Forgotten));
+
+    // Opened again, still as the old version.
+    let mut again = state();
+    again.settings = s.settings.clone();
+    again.upgrade.phase = Phase::Checking;
+    update(&mut again, Action::Upgrade(ready()));
+    assert_eq!(again.upgrade.nudge, Some(Nudge::Forgotten));
+    let newer = Phase::Ready { version: "9.1.0".into(), file: "/x/setup".into() };
+    update(&mut again, Action::Upgrade(newer));
+    assert_eq!(again.upgrade.nudge, Some(Nudge::New));
+    update(&mut again, Action::Cmd(Cmd::InstallUpdate));
+    assert_eq!(again.upgrade.nudge, None);
+}
+
+#[test]
 fn development_builds_are_announced() {
     let mut s = state();
     prefer(&mut s, Preference::DevelopmentBuilds(true));
@@ -766,13 +795,14 @@ fn development_builds_are_announced() {
     s.upgrade.phase = Phase::Idle;
     update(&mut s, Action::UpdateDue);
     update(&mut s, Action::Upgrade(ready()));
-    assert_eq!(s.notice, None, "a release waits in the title bar");
+    assert_eq!((s.notice.take(), s.upgrade.nudge), (None, Some(Nudge::New)));
 
     // The release that was ready is not what is wanted now.
     assert!(checks(&prefer(&mut s, Preference::DevelopmentBuilds(true))));
-    assert_eq!(s.upgrade.phase, Phase::Checking);
-    update(&mut s, Action::Upgrade(ready()));
-    assert_eq!(s.notice.take().as_deref(), Some("Version 9.0.0 is ready. Restart txtPromto to use it."));
+    assert_eq!((&s.upgrade.phase, s.upgrade.nudge), (&Phase::Checking, None));
+    let build = Phase::Ready { version: "9.0.0 build 7".into(), file: "/x/setup".into() };
+    update(&mut s, Action::Upgrade(build));
+    assert_eq!((s.notice.take(), s.upgrade.nudge), (None, Some(Nudge::New)));
 
     // Changed while a download runs: what comes of that is dropped.
     update(&mut s, Action::Upgrade(Phase::Downloading { version: "9.0.0".into(), percent: 5 }));

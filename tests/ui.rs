@@ -1246,3 +1246,46 @@ fn the_wheel_zooms_without_the_lens_and_moves_the_page_under_it() {
     let (same, higher) = now(&mut ui);
     assert!(ui.lens() && same == smaller && higher < top, "{same} {smaller} {higher:?} {top:?}");
 }
+
+#[test]
+fn the_update_popup_closes_by_hand_or_after_a_minute() {
+    let ready = || Action::Upgrade(Phase::Ready { version: "9.0.0".into(), file: "/x/setup".into() });
+    let (new, forgotten) = ("Hey, there's a new update", "Hey, don't forget to update");
+    for theme in ["midnight", "daylight"] {
+        let mut ui = start(theme, |_, _| {});
+        ui.act(ready());
+        assert!(ui.shows(new));
+        ui.shot(&format!("update-popup-new-{theme}"));
+        let popup = ui.with(|window, _| window.find_all_by_label(new)[0].bounds());
+        assert!(popup.right() < px(400.0) && popup.top() > px(600.0), "in the bottom left corner: {popup:?}");
+        ui.click("Close");
+        assert!(!ui.shows(new));
+
+        // The arrow stays, just left of the button for the look.
+        ui.shot(&format!("update-popup-closed-{theme}"));
+        let (arrow, look) = ui.with(|window, _| {
+            let at = |name| window.find_all_by_label(name)[0].bounds();
+            (at("Restart to Update"), at("Light and look"))
+        });
+        let gap = look.left() - arrow.right();
+        assert!(gap >= px(0.0) && gap < px(12.0), "beside it: {arrow:?} {look:?}");
+
+        ui.act(Action::UpdateDue);
+        assert!(ui.shows(forgotten));
+        ui.shot(&format!("update-popup-forgotten-{theme}"));
+        ui.cx.advance_clock(Duration::from_secs(55));
+        ui.settle();
+        assert!(ui.shows(forgotten));
+        ui.cx.advance_clock(Duration::from_secs(6));
+        ui.settle();
+        assert!(!ui.shows(forgotten));
+    }
+
+    // In a narrow window a notice does not cover it.
+    let mut ui = start_sized("daylight", 700.0, 600.0, |_, _| {});
+    ui.act(ready());
+    ui.act(Action::Notice("Something else happened.".into()));
+    ui.shot("update-popup-narrow");
+    ui.click("Close");
+    assert!(!ui.shows(new));
+}

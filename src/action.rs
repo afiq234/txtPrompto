@@ -159,6 +159,8 @@ pub enum Action {
     Upgrade(Phase),
     /// Everything is in place to close and come back as the new version.
     UpdatePrepared(Result<(), String>),
+    /// Put the popup about a new version away.
+    DismissNudge,
 
     Notice(String),
     DismissNotice,
@@ -209,6 +211,8 @@ pub enum Effect {
     SetBacklight(f32),
     CheckUpdate,
     PrepareUpdate(PathBuf),
+    /// Dismiss the popup about a new version after a minute from now.
+    NudgeTimeout,
     /// Something only the window can do.
     Host(HostRequest),
 }

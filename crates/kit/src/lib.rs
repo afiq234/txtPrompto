@@ -18,5 +18,5 @@ pub use controls::{Row, SliderRow, SliderRowEvent, Swatch, chip, chip_on, choice
 pub use loader::{Loader, Motion};
 pub use menu_bar::{BarItem, BarMenu, MenuBar};
 pub use palette::{ActivePalette, Palette};
-pub use surface::{EmptyState, Toast, card, modal, quote, veil};
+pub use surface::{EmptyState, Popup, Toast, card, modal, quote, veil};
 pub use text_block::TextBlock;

@@ -70,8 +70,12 @@ sudo apt install ./txtPromto-linux-amd64.deb
 
 txtPromto looks for a new version when it starts and every four hours. It downloads it in
 the background, checks it, and installs it when you close the app. To have it at once,
-choose **Restart to Update** at the top of the window; your book opens again. The `.deb`
+choose the round arrow at the top right, **Restart to Update**; your book opens again. The `.deb`
 package updates only with that button, because it needs your password.
+
+When a new version is ready, a popup in the bottom left corner says so for a minute, or
+until you close it. The round arrow stays until you update. The popup comes back as
+a reminder every four hours, and when you open the app again without having updated.
 
 You can switch this off in **Settings › General**, or look yourself with
 **Help › Check for Updates**.
