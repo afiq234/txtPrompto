@@ -157,6 +157,8 @@ pub enum Action {
     /// Everything is in place to close and come back as the new version.
     UpdatePrepared(Result<(), String>),
 
+    SetReadingTimerSound(bool),
+    ReadingTimerFinished,
     Notice(String),
     DismissNotice,
     CloseDialog,
@@ -202,6 +204,7 @@ pub enum Effect {
     Export { name: String, text: String },
     SaveSettings,
     SaveMemory,
+    PlayReadingChime,
     ReadBacklight,
     SetBacklight(f32),
     CheckUpdate,

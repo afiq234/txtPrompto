@@ -9,6 +9,7 @@ pub mod look;
 pub mod model;
 pub mod panes;
 pub mod reader;
+mod reading_timer;
 pub mod roadmap;
 pub mod settings;
 pub mod shell;

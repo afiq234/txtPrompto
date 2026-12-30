@@ -444,6 +444,7 @@ pub struct Settings {
     pub line_height: f32,
     /// Open the last book again at the start.
     pub restore_last: bool,
+    pub reading_timer_sound: bool,
     /// A book to open once, after an update closed it.
     pub reopen: Option<PathBuf>,
     /// Look for new versions and install them when the app closes.
@@ -482,6 +483,7 @@ impl Default for Settings {
             book_font: "Arial".into(),
             line_height: 1.6,
             restore_last: false,
+            reading_timer_sound: true,
             reopen: None,
             auto_update: true,
             development_builds: crate::upgrade::DEVELOPMENT,

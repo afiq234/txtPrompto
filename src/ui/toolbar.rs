@@ -15,6 +15,7 @@ use promto_kit::{ActivePalette, icon_button};
 use super::{
     keys::Invoke,
     model::{AppModel, act, on_click},
+    reading_timer::ReadingTimer,
 };
 use crate::{
     action::{Action, Cmd},
@@ -26,12 +27,18 @@ use crate::{
 
 pub struct Toolbar {
     model: Entity<AppModel>,
+    timer: Entity<ReadingTimer>,
     page: Entity<InputState>,
     _subscriptions: [Subscription; 2],
 }
 
 impl Toolbar {
-    pub fn new(model: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        model: Entity<AppModel>,
+        timer: Entity<ReadingTimer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let page = cx.new(|cx| InputState::new(window, cx));
         let subscriptions = [
             cx.observe_in(&model, window, |this, _, window, cx| {
@@ -50,7 +57,7 @@ impl Toolbar {
                 _ => {}
             }),
         ];
-        let this = Self { model, page, _subscriptions: subscriptions };
+        let this = Self { model, timer, page, _subscriptions: subscriptions };
         this.write_page(window, cx);
         this
     }
@@ -159,6 +166,7 @@ impl Render for Toolbar {
             }))
             .child(button(Cmd::ZoomIn, "plus"))
             .child(gap())
+            .child(ReadingTimer::launcher(&self.timer, cx))
             .child(button(Cmd::FocusMode, "maximize"))
             .child(button(Cmd::Roadmap, "wand-sparkles").text_color(p.accent))
     }

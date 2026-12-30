@@ -465,6 +465,15 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
             }
         }
 
+        Action::SetReadingTimerSound(on) => {
+            s.settings.reading_timer_sound = on;
+            fx.push(Effect::SaveSettings);
+        }
+        Action::ReadingTimerFinished => {
+            if s.settings.reading_timer_sound {
+                fx.push(Effect::PlayReadingChime);
+            }
+        }
         Action::Notice(text) => s.notice = Some(text),
         Action::DismissNotice => s.notice = None,
         Action::CloseDialog => s.dialog = None,
