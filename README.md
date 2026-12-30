@@ -70,10 +70,17 @@ sudo apt install ./txtPromto-linux-amd64.deb
 
 txtPromto looks for a new version when it starts and every four hours. It downloads it in
 the background, checks it, and installs it when you close the app. To have it at once,
-choose **Restart to Update** at the top of the window; your book opens again. The `.deb`
+choose the round arrow at the top right, **Restart to Update**; your book opens again. The `.deb`
 package updates only with that button, because it needs your password.
 
-You can switch this off in **Settings › General**, or look yourself with
+When a new version is ready, a popup in the bottom left corner says so for a minute, or
+until you close it. The round arrow stays until you update. The popup comes back as
+a reminder every four hours, and when you open the app again without having updated.
+
+The first time a new version opens, it shows what changed since the one you had. To read
+that again, choose **Help › What's New**.
+
+You can switch updates off in **Settings › General**, or look yourself with
 **Help › Check for Updates**.
 
 ### Development builds
@@ -222,6 +229,7 @@ Every command is also in the menus and in the command palette (Ctrl+Shift+P).
 | Ctrl+Shift+E | Edit a PDF |
 | Ctrl+Shift+P | Every command |
 | F11 | Focus mode |
+| Hold Ctrl | Focus magnifier: enlarge what is under the pointer and blur the rest |
 
 ## Make it yours
 
@@ -280,8 +288,10 @@ To send a change:
 
 1. Fork the repository and create a branch from `development`.
 2. Make your change, and add a test if it changes behaviour.
-3. Run `cargo test`. Add `-j2` if your computer is short on memory.
-4. Open a pull request that says what changed and why.
+3. If readers will notice it, add a line at the top of the newest version in
+   [`CHANGELOG.md`](CHANGELOG.md). The app shows it to them after the update.
+4. Run `cargo test`. Add `-j2` if your computer is short on memory.
+5. Open a pull request that says what changed and why.
 
 For a large change, open an issue first so we can agree on the approach.
 
@@ -308,7 +318,7 @@ terminal: `cargo run --release --example ask -- claude`.
 
 ### Release a version
 
-1. Raise `version` in `Cargo.toml` on `development`.
+1. Raise `version` in `Cargo.toml` on `development`, and give it a section in `CHANGELOG.md`.
 2. Merge `development` into `main`.
 
 GitHub then tests it on Linux and Windows, installs, updates and removes it there, and

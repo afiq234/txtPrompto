@@ -1,7 +1,12 @@
-//! What can lie over the window: every command, the shortcuts, and about.
+//! What can lie over the window: every command, the shortcuts, what is new,
+//! and about.
 
 use gpui_kit::{
-    component::command::{Command, CommandItem, CommandState},
+    component::{
+        command::{Command, CommandItem, CommandState},
+        scroll::ScrollableElement,
+        text::TextView,
+    },
     prelude::*,
     *,
 };
@@ -17,6 +22,7 @@ use crate::{
     command::{keys_of, pretty_keys},
     data::Place,
     menu::Run,
+    news::news,
 };
 
 pub fn commands(model: &Entity<AppModel>, state: &Entity<CommandState>, cx: &App) -> impl IntoElement {
@@ -74,7 +80,9 @@ pub fn shortcut_list(model: &Entity<AppModel>, cx: &App) -> Div {
     let commands = Cmd::ALL.iter().map(|c| (c.label().trim_end_matches('…').to_owned(), keys_of(&s.tables, *c)));
     let assists = s.tables.assists.row.iter().filter(|a| !a.key.is_empty());
     let assists = assists.map(|a| (a.label.clone(), vec![pretty_keys(&a.key)]));
-    let rows = commands.chain(assists).filter(|(_, keys)| !keys.is_empty()).map(|(label, keys)| {
+    // Held, not pressed, so it is not in the tables.
+    let lens = ("Focus Magnifier".to_owned(), vec![format!("Hold {}", pretty_keys("ctrl"))]);
+    let rows = commands.chain(assists).chain([lens]).filter(|(_, keys)| !keys.is_empty()).map(|(label, keys)| {
         let keys = keys.into_iter().map(|k| {
             div().px_1().rounded_sm().border_1().border_color(p.border).bg(p.panel).text_size(p.small()).child(k)
         });
@@ -108,6 +116,29 @@ pub fn shortcuts(model: &Entity<AppModel>, cx: &App) -> impl IntoElement {
                 .child(div().text_size(small).text_color(cx.palette().muted).child(how))
                 .child(chip("open-config", "Open folder").on_click(on_click(model, || Action::Cmd(Cmd::OpenConfig)))),
         ),
+    )
+}
+
+/// The newest `count` notes, in at most this much room.
+pub fn whats_new(model: &Entity<AppModel>, count: usize, room: Pixels, cx: &App) -> impl IntoElement {
+    let p = cx.palette();
+    let changes = if count == 1 { "1 change".into() } else { format!("{count} changes") };
+    let version = format!("Version {} · {changes}", crate::upgrade::this());
+    let notes = div()
+        .id("notes")
+        .max_h((room - px(120.0)).min(px(444.0)))
+        .pr_3()
+        .child(TextView::markdown(("news", count), news().markdown(count)))
+        .overflow_y_scrollbar();
+    titled(
+        "What's new",
+        model,
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(div().text_color(p.muted).text_size(p.small()).child(version))
+            .child(notes),
     )
 }
 

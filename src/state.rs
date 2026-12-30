@@ -118,9 +118,29 @@ impl std::fmt::Display for Phase {
     }
 }
 
+/// What the popup in the corner says about a version that is ready.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Nudge {
+    /// The first time this version is ready.
+    New,
+    /// It was ready before, and still is not in use.
+    Forgotten,
+}
+
+impl Nudge {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::New => "Hey, there's a new update",
+            Self::Forgotten => "Hey, don't forget to update",
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Upgrade {
     pub phase: Phase,
+    /// Shown for a minute, or until someone closes it.
+    pub nudge: Option<Nudge>,
     /// Someone wants to hear how the look for a new version ends.
     pub asked: bool,
     /// Open again once the new version is in place.
@@ -135,6 +155,8 @@ pub enum Dialog {
     Settings,
     CommandPalette,
     Shortcuts,
+    /// What changed: this many of the newest notes.
+    WhatsNew(usize),
     About,
 }
 
@@ -479,6 +501,10 @@ pub struct Settings {
     pub development_builds: bool,
     /// The version that ran last, to tell when an update came in between.
     pub last_version: String,
+    /// How many notes in `CHANGELOG.md` there were then.
+    pub notes_seen: usize,
+    /// The version the reader was last told is ready, to remind them the next time.
+    pub announced: String,
     pub loading: Loading,
     pub backlight: bool,
     pub dim: f32,
@@ -523,6 +549,8 @@ impl Default for Settings {
             auto_update: true,
             development_builds: crate::upgrade::DEVELOPMENT,
             last_version: String::new(),
+            notes_seen: 0,
+            announced: String::new(),
             loading: Loading::Fox,
             backlight: false,
             dim: 0.0,

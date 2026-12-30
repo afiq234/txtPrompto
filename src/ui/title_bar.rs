@@ -4,11 +4,11 @@
 use std::sync::{Arc, LazyLock};
 
 use gpui_kit::{
-    component::{Selectable, TitleBar as WindowBar, WindowExt, button::ButtonVariants, popover::Popover},
+    component::{Selectable, TitleBar as WindowBar, WindowExt, popover::Popover},
     prelude::*,
     *,
 };
-use promto_kit::{ActivePalette, MenuBar, chip, icon, icon_button};
+use promto_kit::{ActivePalette, MenuBar, icon, icon_button};
 
 use super::{
     keys,
@@ -135,13 +135,11 @@ impl Render for TitleBar {
                         .pr_2()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .children(Cmd::InstallUpdate.enabled(s).then(|| {
-                            let words = Cmd::InstallUpdate.label();
-                            let button = if roomy {
-                                chip("install-update", words).primary().tooltip(s.upgrade.phase.to_string())
-                            } else {
-                                icon_button("install-update", "download", words)
-                            };
-                            button.on_click(on_click(model, || Action::Cmd(Cmd::InstallUpdate)))
+                            // On a disc of its own, to stand out from the buttons that are always here.
+                            let button = icon_button("install-update", "circle-arrow-up", Cmd::InstallUpdate.label())
+                                .rounded(px(999.0))
+                                .on_click(on_click(model, || Action::Cmd(Cmd::InstallUpdate)));
+                            div().mr_1().rounded_full().bg(p.text.opacity(0.1)).child(button)
                         }))
                         .child(
                             Popover::new("look")

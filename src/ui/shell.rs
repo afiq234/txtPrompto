@@ -2,15 +2,15 @@
 
 use std::{sync::Arc, time::Duration};
 
-use gpui_kit::{component::command::CommandState, prelude::*, *};
-use promto_kit::{ActivePalette, Toast, modal, split, veil};
+use gpui_kit::{component::{button::ButtonVariants, command::CommandState}, prelude::*, *};
+use promto_kit::{ActivePalette, Popup, Toast, chip, modal, split, veil};
 
 use super::{
     assistant::Assistant,
     dialogs,
     home::Home,
     keys::{self, Invoke, OpenMenuBar},
-    model::{AppModel, ModelEvent, act},
+    model::{AppModel, ModelEvent, act, on_click},
     panes::Panes,
     reader::Reader,
     settings::SettingsView,
@@ -28,6 +28,8 @@ use crate::{
 
 /// Below this width two panels leave no room for the page.
 const ROOM_FOR_BOTH: Pixels = px(860.0);
+/// Below this width a notice in the middle reaches the popup in the corner.
+const ROOM_FOR_POPUP: Pixels = px(1140.0);
 const SIDEBAR: &str = "sidebar-edge";
 const ASSISTANT: &str = "assistant-edge";
 /// How long the icon plays when the app opens, before the first page shows.
@@ -74,6 +76,16 @@ impl Shell {
             cx.observe_window_appearance(window, |this, window, cx| this.appearance(window, cx)),
             // Without a focus no shortcut would work.
             cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)),
+            // Ctrl held with another key is a shortcut, not a wish for the lens.
+            cx.intercept_keystrokes({
+                let reader = reader.clone();
+                move |_, _, cx| reader.update(cx, |r, cx| r.drop_lens(cx))
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() {
+                    this.reader.update(cx, |r, cx| r.window_left(cx));
+                }
+            }),
         ];
         let this = Self {
             title_bar: cx.new(|cx| TitleBar::new(model.clone(), window, cx)),
@@ -273,6 +285,10 @@ impl Shell {
                 modal("shortcuts-dialog", shape(520.0, 600.0), dialogs::shortcuts(&self.model, cx), close, cx)
                     .into_any_element()
             }
+            Dialog::WhatsNew(count) => {
+                let notes = dialogs::whats_new(&self.model, count, room, cx);
+                modal("whats-new-dialog", shape(520.0, 0.0), notes, close, cx).into_any_element()
+            }
             Dialog::About => {
                 modal("about-dialog", shape(440.0, 0.0), dialogs::about(&self.model, cx), close, cx).into_any_element()
             }
@@ -292,6 +308,17 @@ impl Render for Shell {
             let model = self.model.clone();
             Toast::new(text, move |_, _, cx| act(&model, Action::DismissNotice, cx))
         });
+        let popup = s.upgrade.nudge.map(|nudge| {
+            let above = if notice.is_some() && width < ROOM_FOR_POPUP { px(96.0) } else { px(24.0) };
+            let install = Cmd::InstallUpdate;
+            Popup::new(nudge.text(), s.upgrade.phase.to_string(), on_click(&self.model, || Action::DismissNudge))
+                .bottom(above)
+                .child(
+                    chip("popup-update", install.label())
+                        .primary()
+                        .on_click(on_click(&self.model, move || Action::Cmd(install))),
+                )
+        });
         let dropped = self.model.clone();
         div()
             .id("shell")
@@ -307,6 +334,9 @@ impl Render for Shell {
             .font_family(p.font.clone())
             .text_size(p.font_size)
             .on_action(cx.listener(Self::invoke))
+            .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, _, cx| {
+                this.reader.update(cx, |r, cx| r.modifiers_changed(e.modifiers, cx));
+            }))
             .on_action(cx.listener(|this, _: &OpenMenuBar, window, cx| {
                 this.title_bar.update(cx, |t, cx| t.open_menus(window, cx));
             }))
@@ -331,6 +361,7 @@ impl Render for Shell {
                     .text_size(px(22.0))
                     .child("Drop to open"),
             )
+            .children(popup)
             .children(self.dialog(window, cx))
             .children(notice)
             .when(amber > 0.0, |el| el.child(veil(style::hsla(AMBER).opacity(amber))))

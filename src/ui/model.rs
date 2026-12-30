@@ -27,8 +27,13 @@ pub struct AppModel {
     persist: bool,
     /// Settings change many times a second while a slider moves.
     saving: Option<Task<()>>,
+    /// Puts the popup about a new version away. A later popup starts it anew.
+    nudging: Option<Task<()>>,
     probed: Option<Instant>,
 }
+
+/// How long the popup about a new version stays.
+const NUDGE: Duration = Duration::from_secs(60);
 
 /// What views hear about beside a change of state.
 pub enum ModelEvent {
@@ -44,7 +49,7 @@ impl EventEmitter<ModelEvent> for AppModel {}
 
 impl AppModel {
     pub fn new(tables: Tables, settings: Settings, runtime: Runtime, persist: bool) -> Self {
-        Self { state: State::new(tables, settings), runtime, persist, saving: None, probed: None }
+        Self { state: State::new(tables, settings), runtime, persist, saving: None, nudging: None, probed: None }
     }
 
     pub fn dispatch(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -56,6 +61,12 @@ impl AppModel {
                     self.saving = Some(cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(Duration::from_millis(400)).await;
                         this.update(cx, |this, _| runtime::save_settings(&this.state.settings)).ok();
+                    }));
+                }
+                Effect::NudgeTimeout => {
+                    self.nudging = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(NUDGE).await;
+                        this.update(cx, |this, cx| this.dispatch(Action::DismissNudge, cx)).ok();
                     }));
                 }
                 effect => {
