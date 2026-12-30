@@ -371,6 +371,25 @@ fn panels_hide_widen_and_come_back() {
 }
 
 #[test]
+fn the_assistant_wraps_its_words_when_narrow() {
+    let mut ui = start("daylight", |_, _| {});
+    let wide = ui.shot("assistant-empty-wide");
+    // Drag its edge in, to as narrow as it goes.
+    ui.drag(point(px(893.0), px(400.0)), point(px(1100.0), px(400.0)));
+    let narrow = ui.shot("assistant-empty-narrow");
+    // Rows with ink on them, between two edges of the panel.
+    let inked = |img: &image::RgbaImage, left: usize, right: usize| {
+        let paper = pixel(img, left as f32 / 1280.0, 0.25);
+        (100..600).filter(|y| (left..right).any(|x| !near(pixel(img, x as f32 / 1280.0, *y as f32 / 800.0), paper))).count()
+    };
+    assert!(inked(&narrow, 970, 984) > 0, "the edge moved to 980");
+    assert_eq!(inked(&narrow, 984, 994), 0, "no words against the left edge");
+    assert_eq!(inked(&narrow, 1266, 1278), 0, "no words against the right edge");
+    let (one, two) = (inked(&wide, 900, 1270), inked(&narrow, 994, 1266));
+    assert!(one > 0 && two > one * 3 / 2, "a second line: {one} rows, then {two}");
+}
+
+#[test]
 fn menus_open_run_and_move_along() {
     let mut ui = start("dusk", |_, _| {});
     ui.open("tides.pdf");
