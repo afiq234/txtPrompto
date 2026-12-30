@@ -34,8 +34,14 @@ gpui-kit = { version = "1", features = ["test-support"] }
 [target."cfg(windows)".dependencies]
 windows = { version = "0.101.0", features = ["Devices_Sensors"] }
 
+# Builds for development and tests take far less disk this way. Crashes still
+# name the file and line in this code. For a debugger, set debug = "full".
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
 
 [profile.release]
 lto = "thin"
