@@ -849,3 +849,45 @@ fn old_settings_still_open() {
     let set: Settings = serde_json::from_str(old).unwrap();
     assert!(set.models["claude"] == "opus" && set.efforts.is_empty() && set.favorites.is_empty());
 }
+
+#[test]
+fn pages_turn_the_way_chosen_in_the_view_menu() {
+    let mut s = with_book(&[A, B]);
+    assert!(Cmd::TurnSideways.checked(&s) && !Cmd::TurnUpward.checked(&s), "sideways, as in a book");
+    let fx = update(&mut s, Action::Cmd(Cmd::TurnUpward));
+    assert!(fx.iter().any(|e| matches!(e, Effect::SaveSettings)));
+    assert!(Cmd::TurnUpward.checked(&s) && !Cmd::TurnSideways.checked(&s));
+    // Ticked, choosing it again stops pages turning, and either way starts them again.
+    update(&mut s, Action::Cmd(Cmd::TurnUpward));
+    assert!(!s.settings.page_flip && !Cmd::TurnUpward.checked(&s));
+    update(&mut s, Action::Cmd(Cmd::TurnSideways));
+    assert!(s.settings.page_flip && Cmd::TurnSideways.checked(&s));
+    let bar = menus(&s, false);
+    assert!(item(&bar, "View", "Turn Pages Sideways").2 && !item(&bar, "View", "Turn Pages Upward").2);
+}
+
+#[test]
+fn a_bookmark_marks_the_page_and_is_kept_with_the_book() {
+    let mut s = with_book(&[A, B, A, B]);
+    assert!(!Cmd::NextBookmark.enabled(&s) && !Cmd::ToggleBookmark.checked(&s));
+    update(&mut s, Action::GoTo(1));
+    let fx = update(&mut s, Action::Cmd(Cmd::ToggleBookmark));
+    assert!(fx.iter().any(|e| matches!(e, Effect::SaveMemory)) && Cmd::ToggleBookmark.checked(&s));
+    update(&mut s, Action::GoTo(3));
+    update(&mut s, Action::Cmd(Cmd::ToggleBookmark));
+    // Next goes on to the one after, and round to the first again.
+    update(&mut s, Action::GoTo(0));
+    let next = |s: &mut State| {
+        update(s, Action::Cmd(Cmd::NextBookmark));
+        s.book.as_ref().unwrap().page
+    };
+    assert_eq!([next(&mut s), next(&mut s), next(&mut s)], [1, 3, 1]);
+    let kept = s.book.as_ref().unwrap().memory(&s.chat);
+    assert_eq!(kept.bookmarks, [1, 3]);
+    // Pressed again, it comes off.
+    update(&mut s, Action::Cmd(Cmd::ToggleBookmark));
+    assert!(!Cmd::ToggleBookmark.checked(&s));
+    assert_eq!(s.book.as_ref().unwrap().memory(&s.chat).bookmarks, [3]);
+    let bar = menus(&s, false);
+    assert!(item(&bar, "Go", "Bookmark This Page").1 && item(&bar, "Go", "Next Bookmark").1);
+}

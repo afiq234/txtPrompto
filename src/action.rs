@@ -36,6 +36,10 @@ pub enum Cmd {
     FitWidth,
     FitPage,
     TwoPages,
+    TurnSideways,
+    TurnUpward,
+    ToggleBookmark,
+    NextBookmark,
     ToggleAssistant,
     WidenAssistant,
     ToggleSidebar,
@@ -90,6 +94,8 @@ pub enum Action {
 
     // Book
     OpenPath(PathBuf),
+    /// Take the bookmark off a page, as when its bookmark is clicked.
+    RemoveBookmark(usize),
     Opened(PathBuf, Result<(Box<Book>, BookMemory), String>),
     PageText(String, usize, PageText),
     GoTo(usize),
@@ -189,6 +195,7 @@ pub enum Preference {
     LineHeight(f32),
     RestoreLast(bool),
     PageFlip(bool),
+    BookmarkSize(f32),
     AutoUpdate(bool),
     DevelopmentBuilds(bool),
     Loading(Loading),

@@ -3,6 +3,9 @@
 //! The page being left is kept as it was last drawn, and folded away over the
 //! new one, which is already in place. Of a pair, the back of the sheet is the
 //! next page. A single page has a blank back and rolls up toward its spine.
+//!
+//! Or, if chosen, upward: the page lifts from its lower edge and rolls up out
+//! of the way, as in a pad bound along its top.
 
 use std::{rc::Rc, sync::Arc, time::{Duration, Instant}};
 
@@ -10,9 +13,9 @@ use gpui_kit::*;
 
 use super::flow::FlowLayout;
 
-pub const TIME: Duration = Duration::from_millis(520);
+pub const TIME: Duration = Duration::from_millis(640);
 /// How far a shadow falls beside the sheet.
-const SHADOW: f32 = 36.0;
+const SHADOW: f32 = 44.0;
 
 /// What was drawn, to draw it again somewhere else.
 #[derive(Clone)]
@@ -34,6 +37,8 @@ pub struct Still {
 pub struct Turn {
     pub old: Still,
     forward: bool,
+    /// From the bottom up, instead of across.
+    upward: bool,
     start: Instant,
 }
 
@@ -70,10 +75,29 @@ impl Fold {
     }
 }
 
-/// Slow at both ends.
+/// Slow at both ends, quick in the middle.
 fn ease(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+    if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (2.0 - 2.0 * t).powi(3) / 2.0 }
+}
+
+/// Light a sheet from `bend` to `edge` as a curve: dark where it turns over,
+/// bright toward its loose edge, with a fine line along that edge.
+fn light(sheet: Bounds<Pixels>, bend: f32, edge: f32, window: &mut Window) {
+    let toward = |dark: Hsla, at: f32| {
+        let angle = if edge > bend { 90.0 } else { 270.0 };
+        linear_gradient(angle, linear_color_stop(dark, 0.0), linear_color_stop(dark.opacity(0.0), at))
+    };
+    let away = |bright: Hsla, at: f32| {
+        let angle = if edge > bend { 270.0 } else { 90.0 };
+        linear_gradient(angle, linear_color_stop(bright, 0.0), linear_color_stop(bright.opacity(0.0), at))
+    };
+    clipped(sheet, window, |window| {
+        window.paint_quad(fill(sheet, toward(black().opacity(0.14), 0.6)));
+        window.paint_quad(fill(sheet, away(white().opacity(0.20), 0.45)));
+        let rim = band(sheet, edge, edge + if edge > bend { -1.0 } else { 1.0 });
+        window.paint_quad(fill(rim, black().opacity(0.10)));
+    });
 }
 
 /// The part of `area` between two places, in either order.
@@ -135,8 +159,8 @@ impl Still {
 }
 
 impl Turn {
-    pub fn new(old: Still, forward: bool) -> Self {
-        Self { old, forward, start: Instant::now() }
+    pub fn new(old: Still, forward: bool, upward: bool) -> Self {
+        Self { old, forward, upward, start: Instant::now() }
     }
 
     /// How far it has come, from 0 to 1.
@@ -146,11 +170,14 @@ impl Turn {
 
     /// Draw over the new pages, which are on screen already.
     pub fn paint(&self, new: &Still, progress: f32, window: &mut Window, cx: &mut App) {
+        if self.upward {
+            return self.paint_upward(new, progress, window, cx);
+        }
         let (old, view) = (&self.old, new.view);
         let t = ease(progress);
         let fold = Fold::new(new.span, new.paired, self.forward, t);
         // Shadows come and go, so nothing jumps at either end.
-        let dark = (4.0 * t.min(1.0 - t)).min(1.0);
+        let dark = (3.0 * t.min(1.0 - t)).min(1.0);
         let (left, right) = (f32::from(view.left()), f32::from(view.right()));
         let (bend, edge) = (fold.bend, fold.edge);
         // The sheet lies on the side it is turned to.
@@ -176,12 +203,108 @@ impl Turn {
             }
             clipped(sheet, window, |window| page.shade(0.0, bend, edge, 0.15 * dark, window));
         }
+        // Only the paper is lit, not what is around it.
+        let (lit, by) = match (new.paired, self.forward) {
+            (true, forward) => (new, edge - new.span[if forward { 0 } else { 1 }]),
+            (false, true) => (old, 0.0),
+            (false, false) => (new, 0.0),
+        };
+        for (at, _) in &lit.pages {
+            light(sheet.intersect(&(*at + point(px(by), px(0.0)))), bend, edge, window);
+        }
+    }
+}
+
+/// Where a page rolled upward is bent, and where its rolled-up edge is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Lift {
+    bend: f32,
+    edge: f32,
+}
+
+impl Lift {
+    /// `t` goes from 0 to 1. Going back is going forward in reverse.
+    fn new([top, bottom]: [f32; 2], forward: bool, t: f32) -> Self {
+        let gone = if forward { t } else { 1.0 - t };
+        let bend = bottom + (top - bottom) * gone;
+        // The lifted part is rolled up over the page, as a roll half as long.
+        let edge = bend - ((bottom - bend) * 0.5).min(bend - top);
+        Self { bend, edge }
+    }
+}
+
+/// The part of `area` between two heights, in either order.
+fn rows(area: Bounds<Pixels>, a: f32, b: f32) -> Bounds<Pixels> {
+    let (top, bottom) = (px(a.min(b)).max(area.top()), px(a.max(b)).min(area.bottom()));
+    Bounds::from_corners(point(area.left(), top), point(area.right(), bottom.max(top)))
+}
+
+/// A gradient from one height toward another, `from` at the first.
+fn upright(strip: Bounds<Pixels>, downward: bool, from: Hsla, at: f32, window: &mut Window) {
+    let angle = if downward { 180.0 } else { 0.0 };
+    window.paint_quad(fill(strip, linear_gradient(angle, linear_color_stop(from, 0.0), linear_color_stop(from.opacity(0.0), at))));
+}
+
+impl Still {
+    /// The pages on screen, as parts of the view.
+    fn showing(&self) -> impl Iterator<Item = Bounds<Pixels>> + '_ {
+        let view = self.view;
+        self.pages.iter().map(move |(p, _)| p.intersect(&view)).filter(|p| p.size.height > px(0.0))
+    }
+
+    /// Where the pages on screen begin and end, top to bottom.
+    fn height_span(&self) -> [f32; 2] {
+        let (top, bottom) = self.showing().fold((f32::MAX, f32::MIN), |(t, b), p| {
+            (t.min(f32::from(p.top())), b.max(f32::from(p.bottom())))
+        });
+        if top < bottom { [top, bottom] } else { [f32::from(self.view.top()), f32::from(self.view.bottom())] }
+    }
+
+    /// A shadow from one height to another on the pages, darkest at the first.
+    fn shade_rows(&self, from: f32, to: f32, dark: f32, window: &mut Window) {
+        for page in self.showing() {
+            let strip = rows(page, from, to);
+            clipped(strip, window, |window| upright(strip, to > from, black().opacity(dark), 1.0, window));
+        }
+    }
+
+    /// The back of the sheet between two heights, rolled toward `edge`, lit as a curve.
+    fn roll(&self, bend: f32, edge: f32, window: &mut Window) {
+        let up = bend > edge;
+        for page in self.showing() {
+            let roll = rows(page, bend, edge);
+            clipped(roll, window, |window| {
+                window.paint_quad(fill(roll, self.back));
+                upright(roll, !up, black().opacity(0.14), 0.6, window);
+                upright(roll, up, white().opacity(0.20), 0.45, window);
+                let rim = rows(roll, edge, edge + if up { 1.0 } else { -1.0 });
+                window.paint_quad(fill(rim, black().opacity(0.10)));
+            });
+        }
+    }
+}
+
+impl Turn {
+    fn paint_upward(&self, new: &Still, progress: f32, window: &mut Window, cx: &mut App) {
+        let view = new.view;
+        // The sheet that rolls, and the page that lies under it.
+        let (sheet, under) = if self.forward { (&self.old, new) } else { (new, &self.old) };
+        let t = ease(progress);
+        let Lift { bend, edge } = Lift::new(sheet.height_span(), self.forward, t);
+        let dark = (3.0 * t.min(1.0 - t)).min(1.0);
+        // Still flat above the bend; what is under it shows below.
+        let (top, bottom) = (f32::from(view.top()), f32::from(view.bottom()));
+        let old_part = if self.forward { rows(view, top, bend) } else { rows(view, bend, bottom) };
+        self.old.paint(0.0, old_part, window, cx);
+        under.shade_rows(bend, bend + SHADOW, 0.22 * dark, window);
+        sheet.shade_rows(edge, edge - SHADOW * 0.6, 0.14 * dark, window);
+        sheet.roll(bend, edge, window);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Fold, ease};
+    use super::{Fold, Lift, ease};
 
     const SPAN: [f32; 2] = [100.0, 900.0];
 
@@ -211,5 +334,19 @@ mod tests {
     fn it_starts_and_ends_gently() {
         assert_eq!((ease(0.0), ease(0.5), ease(1.0), ease(7.0)), (0.0, 0.5, 1.0, 1.0));
         assert!(ease(0.1) < 0.05);
+        assert!(ease(0.9) > 0.95);
+    }
+
+    #[test]
+    fn a_page_rolls_upward_from_the_bottom() {
+        for i in 0..=20 {
+            let t = i as f32 / 20.0;
+            let (go, back) = (Lift::new(SPAN, true, t), Lift::new(SPAN, false, 1.0 - t));
+            assert!(go.edge >= SPAN[0] - 0.01 && go.edge <= go.bend && go.bend <= SPAN[1], "{go:?}");
+            assert!((go.bend - back.bend).abs() < 0.01, "back is the same the other way round");
+        }
+        let (start, end) = (Lift::new(SPAN, true, 0.0), Lift::new(SPAN, true, 1.0));
+        assert_eq!((start.bend, start.edge), (900.0, 900.0), "it starts flat at the bottom");
+        assert_eq!((end.bend, end.edge), (100.0, 100.0), "nothing is left of it at the top");
     }
 }

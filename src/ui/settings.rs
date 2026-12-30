@@ -275,6 +275,21 @@ impl SettingsView {
         )
     }
 
+    fn bookmark_size(&self) -> SettingField<SharedString> {
+        const SIZES: [(&str, &str, f32); 4] =
+            [("small", "Small", 0.8), ("medium", "Medium", 1.0), ("large", "Large", 1.3), ("larger", "Extra large", 1.6)];
+        self.choice(
+            SIZES.map(|(id, name, _)| (id.to_owned(), name.to_owned())).into(),
+            |s| {
+                let k = s.settings.bookmark_size;
+                let near = SIZES.iter().min_by(|a, b| (a.2 - k).abs().total_cmp(&(b.2 - k).abs()));
+                near.map_or("medium", |z| z.0).into()
+            },
+            |id| SIZES.iter().find(|z| z.0 == id).map(|z| Action::Prefer(Preference::BookmarkSize(z.2))),
+        )
+        .default_value("medium")
+    }
+
     fn general(&self) -> SettingPage {
         let read = self.model.clone();
         let write = self.model.clone();
@@ -326,7 +341,7 @@ impl SettingsView {
                         "Turn pages like paper",
                         self.switch(|s| s.page_flip, |on| Action::Prefer(Preference::PageFlip(on)), true),
                     )
-                    .description("Pages fold over when you go to another one. Scrolling is not affected."),
+                    .description("Pages fold over when you go to another one. Choose sideways or upward in the View menu. Sideways, click the right or left of a page to turn it, and scrolling stays on the page. Upward, clicking does nothing, and scrolling goes on through the book."),
                 )
                 .item(
                     SettingItem::new(
@@ -473,6 +488,10 @@ impl SettingsView {
                     "Book font size",
                     self.number((12.0, 34.0, 1.0), |s| s.font_size, Action::SetFontSize),
                 ))
+                .item(
+                    SettingItem::new("Bookmark size", self.bookmark_size())
+                        .description("How big the bookmark on a page is. Click a bookmark to take it off."),
+                )
                 .item(SettingItem::new(
                     "Line spacing",
                     self.number((1.2, 2.2, 0.1), |s| s.line_height, |v| Action::Prefer(Preference::LineHeight(v))),

@@ -41,13 +41,14 @@ items = [
     "@appearance", "@themes", "-",
     "toggle-sidebar", "toggle-assistant", "widen-assistant", "focus-mode", "-",
     "toggle-text", "-",
-    "zoom-in", "zoom-out", "fit-width", "fit-page", "two-pages",
+    "zoom-in", "zoom-out", "fit-width", "fit-page", "two-pages", "-",
+    "turn-sideways", "turn-upward",
 ]
 
 [[row]]
 id = "go"
 label = "Go"
-items = ["prev-page", "next-page", "-", "first-page", "last-page", "-", "go-to-page"]
+items = ["prev-page", "next-page", "-", "first-page", "last-page", "-", "go-to-page", "-", "toggle-bookmark", "next-bookmark"]
 
 [[row]]
 id = "assistant"

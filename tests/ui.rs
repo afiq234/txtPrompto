@@ -4,7 +4,7 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, Entity, HeadlessAppContext, MouseButton, Pixels, Point, Window,
+    AnyWindowHandle, App, AppContext, Bounds, Entity, HeadlessAppContext, MouseButton, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, Window,
     WindowBounds, WindowOptions, assets::AllAssets, point, px, size,
     test::{TestEventExt, TestQueryExt, TestWindowExt},
 };
@@ -1238,5 +1238,104 @@ fn a_ready_update_shows_in_the_title_bar_and_settings() {
         ui.click("Restart to Update");
         assert!(ui.read(|s| matches!(s.upgrade.phase, Phase::Installing { .. })));
         assert!(!ui.shows("Restart to Update"));
+    }
+}
+
+/// As in a book, a click on the right of the page goes on to the next one, and
+/// on the left back to the one before. A double-click chooses a word instead.
+#[test]
+fn a_click_at_the_side_turns_the_page() {
+    for file in ["tides.pdf", "tides.epub"] {
+        let mut ui = start("daylight", |_, _| {});
+        ui.open(file);
+        let page = |ui: &mut Ui| ui.read(|s| s.book.as_ref().map(|b| b.page));
+        let area = ui.with(|window, _| window.find_all_by_label("Page").last().expect("a page").bounds());
+        let at = |x: f32| point(area.left() + area.size.width * x, area.center().y);
+        let start = page(&mut ui);
+
+        ui.with(|window, cx| {
+            for _ in 0..2 {
+                window.pointer_down(at(0.8), MouseButton::Left, cx);
+                window.pointer_up(at(0.8), MouseButton::Left, cx);
+            }
+        });
+        ui.settle();
+        ui.settle();
+        assert_eq!(page(&mut ui), start, "{file}: a double-click turns nothing");
+        ui.act(Action::Select(None));
+
+        ui.click_at(at(0.9));
+        ui.until("the next page", |ui| page(ui) == start.map(|p| p + 1));
+        ui.until("the end of the turn", |ui| {
+            let shell = ui.shell.clone();
+            !ui.cx.update(|cx| shell.read(cx).reader.read(cx).is_turning())
+        });
+        ui.settle();
+        ui.settle();
+
+        ui.click_at(at(0.1));
+        ui.until("the page before", |ui| page(ui) == start);
+        ui.until("the end of the turn", |ui| {
+            let shell = ui.shell.clone();
+            !ui.cx.update(|cx| shell.read(cx).reader.read(cx).is_turning())
+        });
+
+        // Turning sideways, scrolling never leaves the page; upward, it goes on.
+        let wheel = |ui: &mut Ui| {
+            ui.with(|window, cx| {
+                let event = ScrollEvent {
+                    position: area.center(),
+                    delta: ScrollDelta::Pixels(point(px(0.0), px(-4000.0))),
+                    ..Default::default()
+                };
+                window.dispatch_event(PlatformInput::Scroll(event), cx);
+            });
+            ui.settle();
+            ui.settle();
+        };
+        if file.ends_with(".pdf") {
+            wheel(&mut ui);
+            assert_eq!(page(&mut ui), start, "sideways, the wheel stays on the page");
+            ui.act(Action::Cmd(Cmd::TurnUpward));
+            wheel(&mut ui);
+            let now = page(&mut ui);
+            assert_ne!(now, start, "upward, the wheel goes on to the next pages");
+            ui.click_at(at(0.9));
+            ui.settle();
+            ui.settle();
+            assert_eq!(page(&mut ui), now, "upward, a click turns nothing");
+        }
+    }
+}
+
+/// A bookmark shows on its page, at the size chosen, and a click takes it off
+/// without turning the page.
+#[test]
+fn a_bookmark_is_shown_and_clicked_away() {
+    for file in ["tides.pdf", "tides.epub"] {
+        let mut ui = start("daylight", |_, _| {});
+        ui.open(file);
+        let spots = |ui: &mut Ui| {
+            let shell = ui.shell.clone();
+            ui.cx.update(|cx| shell.read(cx).reader.read(cx).bookmark_spots())
+        };
+        assert!(spots(&mut ui).is_empty(), "{file}: no bookmark yet");
+        ui.act(Action::Cmd(Cmd::ToggleBookmark));
+        ui.settle();
+        let usual = spots(&mut ui);
+        assert_eq!(usual.len(), 1, "{file}: the page shows its bookmark");
+
+        ui.act(Action::Prefer(Preference::BookmarkSize(1.6)));
+        ui.settle();
+        let big = spots(&mut ui)[0];
+        assert!(big.size.width > usual[0].size.width * 1.4, "{file}: bigger when chosen");
+
+        let page = ui.read(|s| s.book.as_ref().unwrap().page);
+        ui.click_at(big.center());
+        ui.settle();
+        ui.settle();
+        assert!(ui.read(|s| s.book.as_ref().unwrap().bookmarks.is_empty()), "{file}: clicked away");
+        assert_eq!(ui.read(|s| s.book.as_ref().unwrap().page), page, "{file}: and the page stays");
+        assert!(spots(&mut ui).is_empty());
     }
 }
