@@ -31,12 +31,16 @@ struct Zip<'a> {
 
 const TOO_BIG: &str = "This EPUB unpacks to far more text than a book, so it was not opened";
 
-fn entry(zip: &mut Zip, name: &str) -> Result<String, String> {
+fn raw(zip: &mut Zip, name: &str) -> Result<Vec<u8>, String> {
     let file = zip.archive.by_name(name).map_err(|_| format!("This EPUB is missing {name}"))?;
     let mut bytes = Vec::new();
     file.take(zip.left + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     zip.left = zip.left.checked_sub(bytes.len() as u64).ok_or(TOO_BIG)?;
-    Ok(String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').to_owned())
+    Ok(bytes)
+}
+
+fn entry(zip: &mut Zip, name: &str) -> Result<String, String> {
+    Ok(String::from_utf8_lossy(&raw(zip, name)?).trim_start_matches('\u{feff}').to_owned())
 }
 
 /// How deep the tags nest, counting only those that must be closed.
@@ -124,6 +128,67 @@ pub fn to_markdown(html: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Where the package file is, which lists everything else.
+fn package(zip: &mut Zip) -> Result<String, String> {
+    let container = entry(zip, "META-INF/container.xml")?;
+    named(&xml(&container)?, "rootfile")
+        .find_map(|n| n.attribute("full-path"))
+        .map(str::to_owned)
+        .ok_or("This EPUB does not say where its index is".into())
+}
+
+/// The picture on the front, as the image file it came in.
+pub fn cover(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut zip = Zip { archive: ZipArchive::new(Cursor::new(bytes)).ok()?, left: MAX_TEXT };
+    let opf_path = package(&mut zip).ok()?;
+    let opf_text = entry(&mut zip, &opf_path).ok()?;
+    let opf = xml(&opf_text).ok()?;
+    let pictures: Vec<Node> = named(&opf, "item")
+        .filter(|n| n.attribute("media-type").is_some_and(|t| t.starts_with("image/") && !t.contains("svg")))
+        .collect();
+    let marked = named(&opf, "meta").find(|n| n.attribute("name") == Some("cover")).and_then(|n| n.attribute("content"));
+    let says_cover = |n: &Node, name: &str| n.attribute(name).is_some_and(|v| v.to_lowercase().contains("cover"));
+    // EPUB 3 marks the picture, EPUB 2 points to it, and some books only name it so.
+    let known = pictures
+        .iter()
+        .find(|n| n.attribute("properties").is_some_and(|p| p.split(' ').any(|p| p == "cover-image")))
+        .or_else(|| pictures.iter().find(|n| marked.is_some() && n.attribute("id") == marked))
+        .or_else(|| pictures.iter().find(|n| says_cover(n, "id") || says_cover(n, "href")))
+        .and_then(|n| n.attribute("href"))
+        .and_then(|href| raw(&mut zip, &resolve(&opf_path, href)).ok());
+    if known.is_some() {
+        return known;
+    }
+
+    // Others only have it on a page: the one called the cover, or the first.
+    let guide = named(&opf, "reference")
+        .find(|n| n.attribute("type").is_some_and(|t| t.eq_ignore_ascii_case("cover")))
+        .and_then(|n| n.attribute("href"));
+    let first = named(&opf, "itemref").next().and_then(|n| n.attribute("idref"));
+    let first = named(&opf, "item").find(|n| first.is_some() && n.attribute("id") == first);
+    let page = resolve(&opf_path, guide.or(first.and_then(|n| n.attribute("href")))?);
+    let html = entry(&mut zip, &page).ok()?;
+    let picture = raw(&mut zip, &resolve(&page, first_picture(&html)?)).ok()?;
+    // A small or wide one is a logo or an ornament.
+    let (w, h) = image::ImageReader::new(Cursor::new(&picture)).with_guessed_format().ok()?.into_dimensions().ok()?;
+    (w >= 200 && h >= w).then_some(picture)
+}
+
+/// Where the first picture of a page is, from an `img` or an SVG `image`.
+fn first_picture(html: &str) -> Option<&str> {
+    html.split('<').skip(1).find_map(|tag| {
+        let name = tag.split(|c: char| c.is_whitespace()).next()?;
+        let attribute = match name.rsplit(':').next()?.to_ascii_lowercase().as_str() {
+            "img" => "src=",
+            "image" => "href=",
+            _ => return None,
+        };
+        let value = tag.split('>').next()?.split_once(attribute)?.1;
+        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        value[1..].split(quote).next()
+    })
+}
+
 pub fn read(bytes: &[u8]) -> Result<Epub, String> {
     let archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("Not a readable EPUB: {e}"))?;
     let mut zip = Zip { archive, left: MAX_TEXT };
@@ -133,11 +198,7 @@ pub fn read(bytes: &[u8]) -> Result<Epub, String> {
         return Err("This EPUB is copy-protected, so it can only be opened in its own store's reader".into());
     }
 
-    let container = entry(&mut zip, "META-INF/container.xml")?;
-    let opf_path = named(&xml(&container)?, "rootfile")
-        .find_map(|n| n.attribute("full-path"))
-        .ok_or("This EPUB does not say where its index is")?
-        .to_owned();
+    let opf_path = package(&mut zip)?;
     let opf_text = entry(&mut zip, &opf_path)?;
     let opf = xml(&opf_text)?;
 

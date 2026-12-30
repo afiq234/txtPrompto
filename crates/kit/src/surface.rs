@@ -122,6 +122,9 @@ impl RenderOnce for EmptyState {
             .flex()
             .flex_col()
             .items_center()
+            // Narrower than its words: wrap them, don't run over the edges.
+            .min_w_0()
+            .max_w_full()
             .gap_2()
             .text_center()
             .when(!self.title.is_empty(), |s| {

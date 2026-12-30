@@ -39,7 +39,7 @@ pub struct Shell {
     /// The reader, and the roadmap beside it.
     panes: Entity<Panes>,
     assistant: Entity<Assistant>,
-    home: Entity<Home>,
+    pub home: Entity<Home>,
     /// What the open dialog needs to keep, made when it opens.
     settings: Option<Entity<SettingsView>>,
     commands: Option<Entity<CommandState>>,

@@ -50,6 +50,8 @@ pub struct Runtime {
     /// Finished page pictures, kept apart from actions because they are big
     /// and belong to the view, not the state.
     pub shots: Receiver<(String, Shot, Picture)>,
+    /// The fronts of books on the home screen.
+    pub covers: Receiver<(PathBuf, Picture)>,
     pub engine: Engine,
     running: HashMap<u64, Cancel>,
     /// This copy, if it can replace itself.
@@ -61,6 +63,7 @@ impl Runtime {
         let (tx, rx) = channel();
         let bus = Bus { tx, wake };
         let (shot_tx, shots) = channel();
+        let (cover_tx, covers) = channel();
         let out = bus.clone();
         let engine = Engine::start(move |msg| match msg {
             FromEngine::Opened(path, result) => {
@@ -86,12 +89,16 @@ impl Runtime {
                 let _ = shot_tx.send((key, shot, img));
                 (out.wake)();
             }
+            FromEngine::Cover(path, img) => {
+                let _ = cover_tx.send((path, img));
+                (out.wake)();
+            }
         });
         if let Some(clock) = watch_light {
             let out = bus.clone();
             std::thread::spawn(move || light::watch(clock, |r| out.send(Action::Light(r))));
         }
-        Self { bus, rx, shots, engine, running: HashMap::new(), installed: None }
+        Self { bus, rx, shots, covers, engine, running: HashMap::new(), installed: None }
     }
 
     /// Look for new versions from now on. False if this copy cannot be replaced.

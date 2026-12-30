@@ -371,6 +371,25 @@ fn panels_hide_widen_and_come_back() {
 }
 
 #[test]
+fn the_assistant_wraps_its_words_when_narrow() {
+    let mut ui = start("daylight", |_, _| {});
+    let wide = ui.shot("assistant-empty-wide");
+    // Drag its edge in, to as narrow as it goes.
+    ui.drag(point(px(893.0), px(400.0)), point(px(1100.0), px(400.0)));
+    let narrow = ui.shot("assistant-empty-narrow");
+    // Rows with ink on them, between two edges of the panel.
+    let inked = |img: &image::RgbaImage, left: usize, right: usize| {
+        let paper = pixel(img, left as f32 / 1280.0, 0.25);
+        (100..600).filter(|y| (left..right).any(|x| !near(pixel(img, x as f32 / 1280.0, *y as f32 / 800.0), paper))).count()
+    };
+    assert!(inked(&narrow, 970, 984) > 0, "the edge moved to 980");
+    assert_eq!(inked(&narrow, 984, 994), 0, "no words against the left edge");
+    assert_eq!(inked(&narrow, 1266, 1278), 0, "no words against the right edge");
+    let (one, two) = (inked(&wide, 900, 1270), inked(&narrow, 994, 1266));
+    assert!(one > 0 && two > one * 3 / 2, "a second line: {one} rows, then {two}");
+}
+
+#[test]
 fn menus_open_run_and_move_along() {
     let mut ui = start("dusk", |_, _| {});
     ui.open("tides.pdf");
@@ -420,6 +439,36 @@ fn the_command_palette_finds_and_runs() {
     ui.press("ctrl-shift-p");
     ui.press("escape");
     assert_eq!(ui.read(|s| s.dialog), None);
+}
+
+#[test]
+fn home_shows_books_by_their_covers() {
+    for (theme, w) in [("dusk", 1280.0), ("daylight", 1840.0), ("midnight", 700.0)] {
+        let mut ui = start_sized(theme, w, 900.0, |s, _| {
+            let book = |file: &str, title: &str, page, pages| txtpromto::state::Recent {
+                path: Path::new(env!("CARGO_MANIFEST_DIR")).join(file),
+                title: title.into(),
+                page,
+                pages,
+            };
+            s.recent = vec![
+                book("tests/fixtures/tides.pdf", "Tides", 1, 3),
+                book("assets/icon/icon-256.png", "A square picture", 0, 1),
+                book("README.md", "Notes on the sea, with a title long enough to need several lines", 7, 9),
+                book("gone.epub", "_A_file_name_without_any_spaces_to_break_at_(v2)", 767, 768),
+                book("tests/fixtures/tides.epub", "Tides, reflowed", 0, 2),
+                book("tests/fixtures/scan.png", "scan", 0, 1),
+                book("LICENSE", "The Rust Programming Language", 41, 552),
+            ];
+        });
+        ui.until("the covers", |ui| {
+            let shell = ui.shell.clone();
+            ui.cx.update(|cx| shell.read(cx).home.read(cx).cover_count() == 2)
+        });
+        ui.shot(&format!("library-{theme}"));
+        ui.click("Tides");
+        ui.until("the book", |ui| ui.read(|s| s.book.is_some()));
+    }
 }
 
 #[test]
