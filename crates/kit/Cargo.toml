@@ -1,0 +1,11 @@
+[package]
+name = "promto-kit"
+version = "0.1.0"
+edition = "2024"
+description = "Reusable GPUI components. Knows nothing about books, models or txtPromto."
+
+[dependencies]
+gpui-kit = "1"
+
+[dev-dependencies]
+gpui-kit = { version = "1", features = ["test-support"] }

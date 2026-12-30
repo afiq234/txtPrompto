@@ -4,6 +4,7 @@
 use std::{
     cell::OnceCell,
     collections::VecDeque,
+    io::Read,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -11,16 +12,21 @@ use std::{
     },
 };
 
-use eframe::egui::{Color32, ColorImage};
 use pdfium_render::prelude::*;
 
-use super::{Book, Kind, OutlineItem, PageText, epub, fingerprint, flow};
+use super::{
+    Book, Kind, OutlineItem, PageMap, PageText,
+    edit::{self, Edit, Look},
+    epub, fingerprint, flow,
+    order::page_chars,
+};
+use crate::color::{Picture, Rgb};
 
 /// Page colours. White becomes paper and black becomes ink.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Tint {
-    pub paper: Color32,
-    pub ink: Color32,
+    pub paper: Rgb,
+    pub ink: Rgb,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -28,22 +34,49 @@ pub struct Shot {
     pub page: usize,
     pub width: u32,
     pub tint: Tint,
+    /// Which state of an edited book this shows.
+    pub rev: u64,
 }
 
 pub enum ToEngine {
     Open(PathBuf),
     Close,
+    /// Books to show the front of, when there is nothing more pressing.
+    Covers(Vec<PathBuf>),
     /// Everything the view would like drawn, most urgent first. Replaces the
     /// previous list, so pages scrolled past are never rendered.
     Want(Vec<Shot>),
     /// A page as a JPEG for a model to look at.
     Picture(usize, Sender<Result<Vec<u8>, String>>),
+    /// All edits the book should now have, oldest first. The first one that
+    /// is kept starts a copy of the file, and the copy follows from then on.
+    Edit { rev: u64, edits: Vec<Edit> },
+    /// How the text at a character of a page is set.
+    Look(usize, usize),
+    /// Keep the copy somewhere else.
+    SaveAs(PathBuf),
+    /// Answer once the copy is safely on disk.
+    Flush(Sender<()>),
+}
+
+/// What changed when a book was edited.
+#[derive(Debug, Default)]
+pub struct Edited {
+    pub sizes: Vec<[f32; 2]>,
+    pub texts: Vec<(usize, PageText)>,
+    /// Something the reader should check.
+    pub remark: Option<String>,
 }
 
 pub enum FromEngine {
     Opened(PathBuf, Result<Box<Book>, String>),
     Text(String, usize, PageText),
-    Shot(String, Shot, ColorImage),
+    Shot(String, Shot, Picture),
+    /// Only sent for books that have a cover to show.
+    Cover(PathBuf, Picture),
+    Edited(String, u64, Result<Box<Edited>, String>),
+    Look(String, Look),
+    Saved(String, Result<PathBuf, String>),
 }
 
 pub struct Engine {
@@ -76,15 +109,157 @@ enum Pages<'a> {
     Picture(image::RgbaImage),
 }
 
+/// The open book, with what editing it needs.
+struct Open<'a> {
+    key: String,
+    path: PathBuf,
+    pages: Pages<'a>,
+    /// The file as it was, read again when editing starts. Undoing goes back
+    /// to it and applies the edits that are left.
+    original: Vec<u8>,
+    applied: Vec<Edit>,
+    stored: edit::Stored,
+    copy: Option<PathBuf>,
+    unsaved: bool,
+}
+
+impl<'a> Open<'a> {
+    fn edit(&mut self, pdfium: &'a Pdfium, edits: &[Edit]) -> Result<Edited, String> {
+        if !matches!(self.pages, Pages::Pdf(_)) {
+            return Err("Only PDF files can be edited".into());
+        }
+        if self.original.is_empty() {
+            let bytes = std::fs::read(&self.path).unwrap_or_default();
+            if fingerprint(&bytes) != self.key {
+                return Err("The file has moved or changed since it was opened. Open it again to edit it".into());
+            }
+            self.original = bytes;
+        }
+        let before = std::mem::take(&mut self.applied);
+        let result = self.reach(pdfium, &before, edits);
+        match result {
+            Ok(remark) => {
+                self.applied = edits.to_vec();
+                self.unsaved = !edits.is_empty() || self.copy.is_some();
+                let Pages::Pdf(doc) = &self.pages else { return Err("Only PDF files can be edited".into()) };
+                let same = before.iter().zip(edits).take_while(|(a, b)| a == b).count();
+                let mut changed: Vec<usize> = before[same..].iter().chain(&edits[same..]).flat_map(Edit::pages).collect();
+                changed.sort_unstable();
+                changed.dedup();
+                Ok(Edited {
+                    sizes: page_sizes(doc)?,
+                    texts: changed.into_iter().map(|p| (p, read_text(doc, p).unwrap_or_default())).collect(),
+                    remark,
+                })
+            }
+            Err(e) => {
+                // An edit may have failed half way, so go back to firm ground.
+                self.reach(pdfium, &[], &before).map_err(|e| format!("Could not restore the last edits: {e}"))?;
+                self.applied = before;
+                Err(e)
+            }
+        }
+    }
+
+    /// Bring the document from having `have` edits to having `want`.
+    fn reach(&mut self, pdfium: &'a Pdfium, have: &[Edit], want: &[Edit]) -> Result<Option<String>, String> {
+        let kept = if want.starts_with(have) && !have.is_empty() {
+            have.len()
+        } else {
+            let doc = pdfium.load_pdf_from_byte_vec(self.original.clone(), None);
+            self.stored.clear();
+            self.pages = Pages::Pdf(doc.map_err(|_| "This PDF is damaged or not a PDF")?);
+            0
+        };
+        let Pages::Pdf(doc) = &mut self.pages else { return Ok(None) };
+        let mut remark = None;
+        for e in &want[kept..] {
+            remark = edit::apply(doc, &mut self.stored, e)?;
+        }
+        // Undoing should not repeat a remark about an older edit.
+        Ok(remark.filter(|_| want.len() > have.len()))
+    }
+
+    fn save(&mut self) -> Result<PathBuf, String> {
+        self.unsaved = false;
+        let Pages::Pdf(doc) = &self.pages else { return Err("Only PDF files can be edited".into()) };
+        let bytes = doc.save_to_bytes().map_err(|e| format!("Could not write the edited copy: {e}"))?;
+        let path = match &self.copy {
+            Some(p) => p.clone(),
+            None => new_copy(&self.path)?,
+        };
+        // Write beside it and rename, so a crash cannot leave half a file.
+        let part = path.with_extension("pdf.part");
+        std::fs::write(&part, bytes)
+            .and_then(|()| std::fs::rename(&part, &path))
+            .map_err(|e| format!("Could not save {}: {e}", path.display()))?;
+        self.copy = Some(path.clone());
+        Ok(path)
+    }
+
+    fn save_as(&mut self, path: PathBuf) -> Result<PathBuf, String> {
+        let real = |p: &Path| p.canonicalize().ok();
+        if path == self.path || real(&path).is_some_and(|p| Some(p) == real(&self.path)) {
+            return Err("That is the original file, which txtPromto never changes. Choose another name".into());
+        }
+        let before = self.copy.replace(path);
+        self.save().inspect_err(|_| self.copy = before)
+    }
+}
+
+/// A new file next to the original, or in Documents if that folder is locked.
+/// Never one that exists.
+fn new_copy(original: &Path) -> Result<PathBuf, String> {
+    let stem = original.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    // Editing a copy again gives "Name (edited 2)", not "Name (edited) (edited)".
+    let base = match stem.rsplit_once(" (edited") {
+        Some((base, n)) if !base.is_empty() && n.ends_with(')') => {
+            let n = n.trim_end_matches(')').trim();
+            if n.chars().all(|c| c.is_ascii_digit()) { base } else { &stem }
+        }
+        _ => &stem,
+    };
+    let folders = [original.parent().map(Path::to_path_buf), dirs::document_dir(), dirs::home_dir()];
+    let mut problem = String::new();
+    for folder in folders.into_iter().flatten() {
+        for n in 1..1000 {
+            let name = if n == 1 { format!("{base} (edited).pdf") } else { format!("{base} (edited {n}).pdf") };
+            let path = folder.join(name);
+            match std::fs::File::create_new(&path) {
+                Ok(_) => return Ok(path),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => {
+                    problem = e.to_string();
+                    break;
+                }
+            }
+        }
+    }
+    Err(format!("Could not make a copy of this PDF: {problem}"))
+}
+
+fn page_sizes(doc: &PdfDocument) -> Result<Vec<[f32; 2]>, String> {
+    let sizes = doc.pages().page_sizes().map_err(|_| "Could not read the pages of this PDF")?;
+    Ok(sizes.iter().map(|r| [r.width().value.max(1.0), r.height().value.max(1.0)]).collect())
+}
+
 fn serve(rx: &Receiver<ToEngine>, send: &dyn Fn(FromEngine)) {
     let pdfium = OnceCell::new();
-    let mut open: Option<(String, Pages)> = None;
+    let mut open: Option<Open> = None;
     let mut wanted: VecDeque<Shot> = VecDeque::new();
     let mut pictures = VecDeque::new();
     let mut unread: VecDeque<usize> = VecDeque::new();
+    let mut covers: VecDeque<PathBuf> = VecDeque::new();
+    let save = |open: &mut Option<Open>| {
+        if let Some(o) = open.as_mut().filter(|o| o.unsaved) {
+            let result = o.save();
+            send(FromEngine::Saved(o.key.clone(), result));
+        }
+    };
 
     loop {
-        let idle = open.is_none() || (wanted.is_empty() && pictures.is_empty() && unread.is_empty());
+        let busy = !(wanted.is_empty() && pictures.is_empty() && unread.is_empty());
+        let idle = covers.is_empty() && open.as_ref().is_none_or(|o| !busy && !o.unsaved);
         let msg = if idle {
             match rx.recv() {
                 Ok(m) => Some(m),
@@ -94,11 +269,12 @@ fn serve(rx: &Receiver<ToEngine>, send: &dyn Fn(FromEngine)) {
             match rx.try_recv() {
                 Ok(m) => Some(m),
                 Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => return,
+                Err(TryRecvError::Disconnected) => return save(&mut open),
             }
         };
         match msg {
             Some(ToEngine::Open(path)) => {
+                save(&mut open);
                 let result = open_file(&path, &pdfium);
                 wanted.clear();
                 unread.clear();
@@ -107,7 +283,15 @@ fn serve(rx: &Receiver<ToEngine>, send: &dyn Fn(FromEngine)) {
                         if matches!(pages, Some(Pages::Pdf(_))) {
                             unread = (0..book.len()).collect();
                         }
-                        open = pages.map(|p| (book.key.clone(), p));
+                        open = pages.map(|pages| Open {
+                            key: book.key.clone(),
+                            path: path.clone(),
+                            pages,
+                            original: Vec::new(),
+                            applied: Vec::new(), stored: Default::default(),
+                            copy: None,
+                            unsaved: false,
+                        });
                         send(FromEngine::Opened(path, Ok(Box::new(book))));
                     }
                     Err(e) => send(FromEngine::Opened(path, Err(e))),
@@ -115,9 +299,14 @@ fn serve(rx: &Receiver<ToEngine>, send: &dyn Fn(FromEngine)) {
                 continue;
             }
             Some(ToEngine::Close) => {
+                save(&mut open);
                 open = None;
                 wanted.clear();
                 unread.clear();
+                continue;
+            }
+            Some(ToEngine::Covers(paths)) => {
+                covers.extend(paths);
                 continue;
             }
             Some(ToEngine::Want(list)) => {
@@ -135,10 +324,52 @@ fn serve(rx: &Receiver<ToEngine>, send: &dyn Fn(FromEngine)) {
                 pictures.push_back((page, reply));
                 continue;
             }
+            Some(ToEngine::Edit { rev, edits }) => {
+                if let Some(o) = &mut open
+                    && let Some(Ok(pdfium)) = pdfium.get()
+                {
+                    let result = o.edit(pdfium, &edits);
+                    if let Ok(e) = &result {
+                        unread.retain(|p| !e.texts.iter().any(|t| t.0 == *p));
+                    }
+                    send(FromEngine::Edited(o.key.clone(), rev, result.map(Box::new)));
+                }
+                continue;
+            }
+            Some(ToEngine::Look(page, index)) => {
+                if let Some(Open { key, pages: Pages::Pdf(doc), .. }) = &open
+                    && let Some(look) = edit::look_at(doc, page, index)
+                {
+                    send(FromEngine::Look(key.clone(), look));
+                }
+                continue;
+            }
+            Some(ToEngine::SaveAs(path)) => {
+                if let Some(o) = &mut open {
+                    let result = o.save_as(path);
+                    send(FromEngine::Saved(o.key.clone(), result));
+                }
+                continue;
+            }
+            Some(ToEngine::Flush(done)) => {
+                save(&mut open);
+                let _ = done.send(());
+                continue;
+            }
             None => {}
         }
 
-        let Some((key, pages)) = &open else {
+        // The book being read comes before the ones on the shelf.
+        if (open.is_none() || (!busy && !open.as_ref().is_some_and(|o| o.unsaved)))
+            && let Some(path) = covers.pop_front()
+        {
+            if let Some(picture) = cover(&path, &pdfium) {
+                send(FromEngine::Cover(path, picture));
+            }
+            continue;
+        }
+
+        let Some(Open { key, pages, unsaved, .. }) = &open else {
             for (_, reply) in pictures.drain(..) {
                 let _ = reply.send(Err("The book was closed".into()));
             }
@@ -150,6 +381,8 @@ fn serve(rx: &Receiver<ToEngine>, send: &dyn Fn(FromEngine)) {
             }
         } else if let Some((page, reply)) = pictures.pop_front() {
             let _ = reply.send(jpeg(pages, page));
+        } else if *unsaved {
+            save(&mut open);
         } else if let Some(page) = unread.pop_front()
             && let Pages::Pdf(doc) = pages
         {
@@ -158,12 +391,65 @@ fn serve(rx: &Receiver<ToEngine>, send: &dyn Fn(FromEngine)) {
     }
 }
 
+/// Whether the first page of a PDF is a cover, not a page of text or a blank
+/// one: it has some colour, or is mostly not white.
+fn is_cover(page: &image::RgbaImage) -> bool {
+    let (mut colour, mut dark) = (0, 0);
+    for p in page.pixels() {
+        let (hi, lo) = (p[0].max(p[1]).max(p[2]), p[0].min(p[1]).min(p[2]));
+        colour += usize::from(hi - lo > 40);
+        dark += usize::from(hi < 225);
+    }
+    let all = page.pixels().len();
+    colour * 50 > all || dark * 3 > all
+}
+
+/// The front of a book, small: a PDF's first page if that is a cover, an
+/// EPUB's cover picture, or the picture itself. Text files have none.
+fn cover(path: &Path, pdfium: &OnceCell<Result<Pdfium, String>>) -> Option<Picture> {
+    // Twice the size it is shown at, for sharp screens.
+    const BOX: [u32; 2] = [320, 480];
+    let mut start = [0; 4];
+    std::fs::File::open(path).ok()?.read_exact(&mut start).ok()?;
+    let ext = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    let mut img = if start == *b"%PDF" || ext == "pdf" {
+        let pdfium = pdfium.get_or_init(load_pdfium).as_ref().ok()?;
+        let doc = pdfium.load_pdf_from_file(path, None).ok()?;
+        let size = doc.pages().page_size(0).ok()?;
+        let fit = BOX[1] as f32 * size.width().value / size.height().value.max(1.0);
+        draw(&Pages::Pdf(doc), 0, BOX[0].min(fit as u32).max(1)).ok().filter(is_cover)?
+    } else {
+        let bytes = match ext.as_str() {
+            "png" | "jpg" | "jpeg" | "webp" => std::fs::read(path).ok()?,
+            "epub" => epub::cover(&std::fs::read(path).ok()?)?,
+            _ => return None,
+        };
+        image::load_from_memory(&bytes).ok()?.thumbnail(BOX[0], BOX[1]).to_rgba8()
+    };
+    // Pictures are opaque, so what shows through is white.
+    for p in img.pixels_mut() {
+        let a = u32::from(p[3]);
+        for c in 0..3 {
+            p[c] = ((u32::from(p[c]) * a + 255 * (255 - a)) / 255) as u8;
+        }
+        p[3] = 255;
+    }
+    Some(Picture { width: img.width(), height: img.height(), rgba: img.into_raw() })
+}
+
 fn load_pdfium() -> Result<Pdfium, String> {
-    let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
     let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/pdfium").join(platform);
+    // Only while developing. In a released copy this folder may not exist, and
+    // someone else on the machine could create it to have their library loaded.
+    #[cfg(debug_assertions)]
+    let source = {
+        let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+        Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/pdfium").join(platform))
+    };
+    #[cfg(not(debug_assertions))]
+    let source: Option<std::path::PathBuf> = None;
     let mut missing = true;
-    for dir in beside.into_iter().chain([source]) {
+    for dir in beside.into_iter().chain(source) {
         match Pdfium::bind_to_library(Pdfium::pdfium_platform_library_name_at_path(&dir)) {
             Ok(found) => return Ok(Pdfium::new(found)),
             Err(PdfiumError::PdfiumLibraryBindingsAlreadyInitialized) => missing = false,
@@ -194,6 +480,7 @@ fn open_file<'a>(
         key: fingerprint(&bytes),
         title: stem,
         kind: Kind::Flow,
+        pdf: false,
         sizes: Vec::new(),
         flow: Vec::new(),
         outline: Vec::new(),
@@ -213,13 +500,8 @@ fn open_file<'a>(
             book.title = t;
         }
         book.kind = Kind::Paged;
-        book.sizes = doc
-            .pages()
-            .page_sizes()
-            .map_err(|_| "Could not read the pages of this PDF")?
-            .iter()
-            .map(|r| [r.width().value.max(1.0), r.height().value.max(1.0)])
-            .collect();
+        book.pdf = true;
+        book.sizes = page_sizes(&doc)?;
         if let Some(root) = doc.bookmarks().root() {
             outline(Some(root), 0, book.sizes.len(), &mut book.outline);
         }
@@ -273,7 +555,7 @@ fn open_file<'a>(
 
 fn decode_text(bytes: &[u8]) -> Result<String, String> {
     let wide = |f: fn([u8; 2]) -> u16| -> String {
-        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| f([c[0], c[1]])).collect();
+        let units: Vec<u16> = bytes[2..].as_chunks::<2>().0.iter().map(|c| f([c[0], c[1]])).collect();
         String::from_utf16_lossy(&units)
     };
     Ok(match bytes {
@@ -351,77 +633,57 @@ fn jpeg(pages: &Pages, page: usize) -> Result<Vec<u8>, String> {
 }
 
 /// Recolour neutral pixels between ink and paper; let real colour through.
-fn tinted(img: &image::RgbaImage, tint: Tint) -> ColorImage {
-    let size = [img.width() as usize, img.height() as usize];
-    if tint.paper == Color32::WHITE {
-        return ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+fn tinted(img: &image::RgbaImage, tint: Tint) -> Picture {
+    let (width, height) = img.dimensions();
+    if tint.paper == Rgb::WHITE {
+        return Picture { width, height, rgba: img.as_raw().clone() };
     }
+    let (ink, paper) = (tint.ink.channels(), tint.paper.channels());
     let ramp: Vec<[f32; 3]> = (0..256)
         .map(|i| {
             let t = i as f32 / 255.0;
             std::array::from_fn(|c| {
-                let (a, b) = (f32::from(tint.ink[c]), f32::from(tint.paper[c]));
+                let (a, b) = (f32::from(ink[c]), f32::from(paper[c]));
                 a + (b - a) * t
             })
         })
         .collect();
-    let pixels = img
+    let rgba = img
         .pixels()
-        .map(|p| {
+        .flat_map(|p| {
             let [r, g, b, _] = p.0;
             let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
             let luma = (u32::from(r) * 54 + u32::from(g) * 183 + u32::from(b) * 19) >> 8;
             let base = ramp[luma.min(255) as usize];
             let keep = ((f32::from(hi - lo) - 24.0) / 80.0).clamp(0.0, 1.0);
             let mix = |c: usize, v: u8| (base[c] * (1.0 - keep) + f32::from(v) * keep) as u8;
-            Color32::from_rgb(mix(0, r), mix(1, g), mix(2, b))
+            [mix(0, r), mix(1, g), mix(2, b), 255]
         })
         .collect();
-    ColorImage::new(size, pixels)
+    Picture { width, height, rgba }
 }
 
 fn read_text(doc: &PdfDocument, page: usize) -> Result<PageText, PdfiumError> {
-    const PX: f32 = 50.0;
     let page = doc.pages().get(page as PdfPageIndex)?;
     // Page space can be rotated or cropped. Measure how it maps to the drawn
     // page once, then apply that to every character.
-    let config = PdfRenderConfig::new().scale_page_by_factor(PX);
-    let at = |x: f32, y: f32| -> Result<[f32; 2], PdfiumError> {
-        let (px, py) = page.points_to_pixels(PdfPoints::new(x), PdfPoints::new(y), &config)?;
-        Ok([px as f32 / PX, py as f32 / PX])
-    };
-    let (o, x, y) = (at(0.0, 0.0)?, at(100.0, 0.0)?, at(0.0, 100.0)?);
-    let map = |px: f32, py: f32| {
-        [
-            o[0] + (x[0] - o[0]) * px / 100.0 + (y[0] - o[0]) * py / 100.0,
-            o[1] + (x[1] - o[1]) * px / 100.0 + (y[1] - o[1]) * py / 100.0,
-        ]
-    };
-
+    let map = PageMap::of(&page)?;
     let text = page.text()?;
+    let all = text.chars();
     let mut out = PageText::default();
-    let mut split = false;
-    for ch in text.chars().iter() {
-        let c = match ch.unicode_char() {
-            Some('\r') | None => continue,
-            // pdfium marks a hyphen that splits a word over two lines, and
-            // leaves out the line break that follows it.
-            Some('\u{2}' | '\u{fffe}') => {
-                split = true;
-                '-'
-            }
-            Some(c) => c,
-        };
-        let rect = ch.loose_bounds().map_or([0.0; 4], |b| {
-            let p = map(b.left().value, b.top().value);
-            let q = map(b.right().value, b.bottom().value);
-            [p[0].min(q[0]), p[1].min(q[1]), p[0].max(q[0]), p[1].max(q[1])]
-        });
+    for (c, from) in page_chars(&text) {
+        let bounds = from.filter(|_| c != '\n').and_then(|i| all.get(i).ok()?.loose_bounds().ok());
         out.chars.push(c);
-        out.boxes.push(if c == '\n' { [0.0; 4] } else { rect });
-        if std::mem::take(&mut split) {
-            out.chars.push('\n');
-            out.boxes.push([0.0; 4]);
+        out.boxes.push(bounds.map_or([0.0; 4], |b| map.view_rect(&b)));
+    }
+    for i in 0..page.annotations().len() {
+        let Ok(a) = page.annotations().get(i) else { continue };
+        let kind = a.annotation_type();
+        if (edit::is_mark(kind) || kind == PdfPageAnnotationType::Text)
+            && let Some(note) = a.contents().filter(|n| !n.trim().is_empty())
+            && let Ok(b) = a.bounds()
+        {
+            out.notes.push((map.view_rect(&b), note));
         }
     }
     Ok(out)

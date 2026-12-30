@@ -1,91 +1,175 @@
 //! Left panel: the contents list and search.
 
-use eframe::egui::{self, FontId, Margin, RichText, ScrollArea, Sense, Ui, text::LayoutJob, vec2};
-use egui_phosphor::regular as icon;
+use gpui_kit::{
+    component::{
+        input::{Input, InputEvent, InputState},
+        scroll::ScrollableElement,
+    },
+    prelude::*,
+    *,
+};
+use promto_kit::{ActivePalette, Row, icon};
 
-use super::{Out, View, style};
+use super::model::{AppModel, act};
 use crate::{
-    action::{Action, Cmd},
-    data::Theme,
+    action::Action,
     state::{State, Tab},
 };
 
-pub fn draw(ui: &mut Ui, s: &State, v: &mut View, t: &Theme, out: &mut Out) {
-    let frame = egui::Frame::new().fill(t.panel.0).inner_margin(Margin::same(10));
-    let mut open = s.settings.sidebar_open;
-    egui::Panel::left("sidebar").frame(frame).default_size(260.0).size_range(200.0..=420.0).show_collapsible(
-        ui,
-        &mut open,
-        |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                for (tab, label) in [(Tab::Contents, "Contents"), (Tab::Search, "Search")] {
-                    let text = RichText::new(label).size(13.0);
-                    let text = if s.tab == tab { text } else { text.color(t.muted.0) };
-                    let fill = if s.tab == tab { t.raised.0 } else { egui::Color32::TRANSPARENT };
-                    if ui.add(egui::Button::new(text).fill(fill)).clicked() {
-                        out.push(Action::ShowTab(tab));
+const HIT: Pixels = px(66.0);
+
+pub struct Sidebar {
+    model: Entity<AppModel>,
+    query: Entity<InputState>,
+    contents: UniformListScrollHandle,
+    hits: UniformListScrollHandle,
+    _subscriptions: [Subscription; 2],
+}
+
+impl Sidebar {
+    pub fn new(model: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Find in this book"));
+        let subscriptions = [
+            cx.observe_in(&model, window, |this, model, window, cx| {
+                // Closing a book clears the query, so the box follows.
+                let wanted = model.read(cx).state.query.clone();
+                this.query.update(cx, |q, cx| {
+                    if q.value() != wanted {
+                        q.set_value(wanted, window, cx);
                     }
+                });
+                cx.notify();
+            }),
+            cx.subscribe(&query, |this, query, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let text = query.read(cx).value().to_string();
+                    act(&this.model, Action::Search(text), cx);
                 }
-            });
-            match s.tab {
-                Tab::Contents => contents(ui, s, t, out),
-                Tab::Search => search(ui, s, v, t, out),
-            }
-        },
-    );
-    if open != s.settings.sidebar_open {
-        out.push(Action::Cmd(Cmd::ToggleSidebar));
-    }
-}
-
-fn contents(ui: &mut Ui, s: &State, t: &Theme, out: &mut Out) {
-    let Some(b) = &s.book else { return };
-    if b.info.outline.is_empty() {
-        ui.add_space(8.0);
-        ui.label(RichText::new("This file has no table of contents.").color(t.muted.0));
-        return;
-    }
-    let here = b.info.outline.iter().rposition(|o| o.page <= b.page);
-    ui.spacing_mut().item_spacing.y = 0.0;
-    ScrollArea::vertical().auto_shrink(false).show_rows(ui, 30.0, b.info.outline.len(), |ui, rows| {
-        for i in rows {
-            let o = &b.info.outline[i];
-            let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &o.title));
-            let on = Some(i) == here;
-            if on || r.hovered() {
-                ui.painter().rect_filled(rect, 7.0, ui.visuals().widgets.hovered.bg_fill);
-            }
-            let x = rect.left() + 8.0 + o.depth.min(5) as f32 * 14.0;
-            let color = if on || o.depth == 0 { t.text.0 } else { t.muted.0 };
-            let title = style::one_line(ui, &o.title, FontId::proportional(13.0), color, rect.right() - x - 8.0);
-            ui.painter().galley(egui::pos2(x, rect.center().y - title.size().y / 2.0), title, color);
-            if r.clicked() {
-                out.push(Action::GoTo(o.page));
-            }
+            }),
+        ];
+        Self {
+            model,
+            query,
+            contents: UniformListScrollHandle::new(),
+            hits: UniformListScrollHandle::new(),
+            _subscriptions: subscriptions,
         }
-    });
+    }
+
+    pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
+        self.query.update(cx, |q, cx| q.focus(window, cx));
+    }
+
+    fn tab(&self, tab: Tab, label: &'static str, cx: &App) -> impl IntoElement {
+        let p = cx.palette();
+        let on = self.model.read(cx).state.tab == tab;
+        let model = self.model.clone();
+        div()
+            .id(label)
+            .test_support()
+            .role(Role::Tab)
+            .aria_label(label)
+            .aria_selected(on)
+            .px_3()
+            .py_1()
+            .rounded_md()
+            .cursor_pointer()
+            .text_color(if on { p.text } else { p.muted })
+            .when(on, |s| s.bg(p.hover()))
+            .child(label)
+            .on_click(move |_, _, cx| act(&model, Action::ShowTab(tab), cx))
+    }
+
+    fn contents(&self, cx: &App) -> AnyElement {
+        let Some(b) = &self.model.read(cx).state.book else { return Empty.into_any_element() };
+        if b.info.outline.is_empty() {
+            let muted = cx.palette().muted;
+            return div().p_2().text_color(muted).child("This file has no table of contents.").into_any_element();
+        }
+        let model = self.model.clone();
+        let list = uniform_list("contents", b.info.outline.len(), move |rows, _, cx| {
+            let Some(b) = &model.read(cx).state.book else { return Vec::new() };
+            let here = b.info.outline.iter().rposition(|o| o.page <= b.page);
+            rows.filter_map(|i| b.info.outline.get(i).map(|o| (i, o)))
+                .map(|(i, o)| {
+                    let (model, page) = (model.clone(), o.page);
+                    Row::new(("chapter", i), o.title.clone())
+                        .indent(px(o.depth.min(5) as f32 * 14.0))
+                        .quiet(o.depth > 0)
+                        .selected(Some(i) == here)
+                        .on_click(move |_, _, cx| act(&model, Action::GoTo(page), cx))
+                })
+                .collect()
+        });
+        div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .child(list.track_scroll(&self.contents).size_full())
+            .vertical_scrollbar(&self.contents)
+            .into_any_element()
+    }
+
+    fn search(&self, cx: &App) -> AnyElement {
+        let s = &self.model.read(cx).state;
+        let p = cx.palette();
+        let searched = s.query.trim().chars().count() > 1;
+        let model = self.model.clone();
+        let list = uniform_list("hits", s.hits.len(), move |rows, _, cx| {
+            let s = &model.read(cx).state;
+            let p = cx.palette();
+            rows.filter_map(|i| s.hits.get(i).map(|h| (i, h)))
+                .map(|(i, h)| {
+                    let (model, page) = (model.clone(), h.page);
+                    let hover = p.hover();
+                    let words = format!("{}{}{}", h.before, h.hit, h.after);
+                    let range = h.before.len()..h.before.len() + h.hit.len();
+                    let found =
+                        HighlightStyle { color: Some(p.accent), font_weight: Some(FontWeight::BOLD), ..Default::default() };
+                    div()
+                        .id(("hit", i))
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(format!("Page {}", h.page + 1))
+                        .h(HIT)
+                        .w_full()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .overflow_hidden()
+                        .cursor_pointer()
+                        .text_size(p.small())
+                        .text_color(p.muted)
+                        .hover(|s| s.bg(hover))
+                        .child(div().child(format!("Page {}", h.page + 1)))
+                        .child(div().line_clamp(2).child(StyledText::new(words).with_highlights([(range, found)])))
+                        .on_click(move |_, _, cx| act(&model, Action::GoTo(page), cx))
+                })
+                .collect()
+        });
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(Input::new(&self.query).prefix(icon("search").text_color(p.muted)))
+            .when(searched, |el| {
+                el.child(div().text_size(p.small()).text_color(p.muted).child(summary(s))).child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .relative()
+                        .child(list.track_scroll(&self.hits).size_full())
+                        .vertical_scrollbar(&self.hits),
+                )
+            })
+            .into_any_element()
+    }
 }
 
-fn search(ui: &mut Ui, s: &State, v: &mut View, t: &Theme, out: &mut Out) {
-    let mut query = s.query.clone();
-    let edit = egui::TextEdit::singleline(&mut query)
-        .hint_text(format!("{}  Find in this book", icon::MAGNIFYING_GLASS))
-        .margin(Margin::symmetric(10, 7))
-        .desired_width(f32::INFINITY);
-    let r = ui.add(edit);
-    if std::mem::take(&mut v.focus_search) {
-        r.request_focus();
-    }
-    if r.changed() {
-        out.push(Action::Search(query.clone()));
-    }
-    let Some(b) = &s.book else { return };
-    if query.trim().chars().count() < 2 {
-        return;
-    }
-    let unread = b.texts.iter().filter(|x| x.is_none()).count();
+fn summary(s: &State) -> String {
+    let unread = s.book.as_ref().map_or(0, |b| b.texts.iter().filter(|x| x.is_none()).count());
     let mut line = match s.hits.len() {
         0 => "Nothing found".to_owned(),
         1 => "1 match".to_owned(),
@@ -95,28 +179,31 @@ fn search(ui: &mut Ui, s: &State, v: &mut View, t: &Theme, out: &mut Out) {
     if unread > 0 {
         line += &format!(", still reading {unread} pages");
     }
-    ui.label(RichText::new(line).size(12.0).color(t.muted.0));
-    ui.spacing_mut().item_spacing.y = 2.0;
-    ScrollArea::vertical().auto_shrink(false).show_rows(ui, 58.0, s.hits.len(), |ui, rows| {
-        for h in &s.hits[rows] {
-            let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::click());
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Page {}", h.page + 1)));
-            if r.hovered() {
-                ui.painter().rect_filled(rect, 8.0, ui.visuals().widgets.hovered.bg_fill);
-            }
-            let mut job = LayoutJob::default();
-            let plain = |c| egui::TextFormat::simple(FontId::proportional(12.5), c);
-            job.append(&format!("{}\n", h.page + 1), 0.0, egui::TextFormat::simple(FontId::proportional(11.0), t.muted.0));
-            job.append(&h.before, 0.0, plain(t.muted.0));
-            job.append(&h.hit, 0.0, egui::TextFormat::simple(style::strong(12.5), t.accent.0));
-            job.append(&h.after, 0.0, plain(t.muted.0));
-            job.wrap.max_width = rect.width() - 16.0;
-            job.wrap.max_rows = 3;
-            let g = ui.painter().layout_job(job);
-            ui.painter().galley(rect.min + vec2(8.0, 5.0), g, t.text.0);
-            if r.clicked() {
-                out.push(Action::GoTo(h.page));
-            }
-        }
-    });
+    line
+}
+
+impl Render for Sidebar {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = match self.model.read(cx).state.tab {
+            Tab::Contents => self.contents(cx),
+            Tab::Search => self.search(cx),
+        };
+        div()
+            .size_full()
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .bg(cx.palette().panel)
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .id("sidebar-tabs")
+                    .role(Role::TabList)
+                    .child(self.tab(Tab::Contents, "Contents", cx))
+                    .child(self.tab(Tab::Search, "Search", cx)),
+            )
+            .child(body)
+    }
 }

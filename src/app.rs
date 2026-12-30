@@ -1,169 +1,106 @@
-//! The frame loop: collect actions, update, run effects, draw.
+//! Puts the pieces together: tables, settings, threads and the window.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
-use eframe::egui;
+use futures::{StreamExt, channel::mpsc::unbounded};
+use gpui_kit::{component::TitleBar, *};
 
 use crate::{
-    action::{Action, Cmd},
-    data::Tables,
+    action::Action,
+    data::{ClockPoint, Tables},
     runtime::{self, Runtime},
-    state::{Settings, State},
-    ui::{self, View},
-    update::update,
+    state::Settings,
+    ui::{keys, model::AppModel, shell::Shell, style},
 };
 
-pub struct App {
-    pub state: State,
-    pub runtime: Runtime,
-    view: View,
-    /// Off in tests, which must not touch the person's own files.
+/// What a window needs before there is one. Call once per process.
+pub fn init(cx: &mut App) {
+    gpui_kit::init(cx);
+    style::load_fonts(cx);
+}
+
+/// The model, and whatever other threads send it from now on.
+pub fn model(
+    tables: Tables,
+    settings: Settings,
+    light: Option<Vec<ClockPoint>>,
     persist: bool,
+    cx: &mut App,
+) -> Entity<AppModel> {
+    keys::bind(&tables, cx);
+    let (wake, mut woken) = unbounded();
+    let runtime = Runtime::new(Arc::new(move || drop(wake.unbounded_send(()))), light);
+    let model = cx.new(|_| AppModel::new(tables, settings, runtime, persist));
+    let weak = model.downgrade();
+    cx.spawn(async move |cx| {
+        while woken.next().await.is_some() {
+            if weak.update(cx, AppModel::pump).is_err() {
+                return;
+            }
+        }
+    })
+    .detach();
+    model
 }
 
-impl App {
-    pub fn new(ctx: &egui::Context, file: Option<PathBuf>) -> Self {
-        let (tables, problems) = Tables::load();
-        let settings = runtime::load_settings();
-        let clock = tables.light.clock.clone();
-        let mut app = Self::with(ctx, tables, settings, Some(clock));
-        app.persist = true;
+fn start(file: Option<PathBuf>, cx: &mut App) {
+    init(cx);
+    let (tables, problems) = Tables::load();
+    let clock = tables.light.clock.clone();
+    let model = model(tables, runtime::load_settings(), Some(clock), true, cx);
+
+    let last = model.clone();
+    cx.on_app_quit(move |cx| {
+        last.update(cx, |m, _| m.on_exit());
+        async {}
+    })
+    .detach();
+    cx.on_window_closed(|cx, _| {
+        if cx.windows().is_empty() {
+            cx.quit();
+        }
+    })
+    .detach();
+
+    model.update(cx, |m, cx| {
         if !problems.is_empty() {
-            app.state.notice = Some(problems.join("\n"));
+            m.dispatch(Action::Notice(problems.join("\n")), cx);
         }
-        app.dispatch(Action::ProbeProviders);
-        if app.state.settings.backlight {
-            app.dispatch(Action::SetBacklight(true));
+        m.probe(cx);
+        m.watch_updates();
+        let reopen = m.state.settings.reopen.take();
+        let set = &m.state.settings;
+        let last = set.recent.first().filter(|_| set.restore_last).map(|r| r.path.clone());
+        if set.backlight {
+            m.dispatch(Action::SetBacklight(true), cx);
         }
-        if let Some(path) = file {
-            // Relative to where the command was typed.
-            let path = std::path::absolute(&path).unwrap_or(path);
-            app.dispatch(Action::OpenPath(path));
+        // Relative to where the command was typed.
+        let file = file.map(|p| std::path::absolute(&p).unwrap_or(p));
+        if let Some(path) = file.or(reopen.or(last).filter(|p| p.exists())) {
+            m.dispatch(Action::OpenPath(path), cx);
         }
-        app
-    }
+        m.dispatch(Action::Started(crate::upgrade::this()), cx);
+    });
 
-    pub fn with(
-        ctx: &egui::Context,
-        tables: Tables,
-        settings: Settings,
-        light: Option<Vec<crate::data::ClockPoint>>,
-    ) -> Self {
-        ui::style::install_fonts(ctx);
-        Self {
-            runtime: Runtime::new(ctx, light),
-            view: View::default(),
-            state: State::new(tables, settings),
-            persist: false,
-        }
-    }
-
-    pub fn dispatch(&mut self, action: Action) {
-        for effect in update(&mut self.state, action) {
-            use crate::action::Effect::{SaveMemory, SaveSettings};
-            if self.persist || !matches!(effect, SaveMemory | SaveSettings) {
-                self.runtime.run(&mut self.state, effect);
-            }
-        }
-    }
-
-    fn shortcuts(&self, ctx: &egui::Context, out: &mut Vec<Action>) {
-        let typing = ctx.egui_wants_keyboard_input();
-        ctx.input_mut(|i| {
-            // egui turns the copy key into its own event.
-            if !typing && i.events.iter().any(|e| matches!(e, egui::Event::Copy)) {
-                out.push(Action::Cmd(Cmd::Copy));
-            }
-            let keys = self.state.tables.keys.iter().map(|(k, c)| (k.as_str(), Action::Cmd(*c)));
-            let assists = self.state.tables.assists.row.iter().filter(|a| !a.key.is_empty());
-            let assists = assists.map(|a| (a.key.as_str(), Action::Assist(a.id.clone())));
-            for (text, action) in keys.chain(assists) {
-                let Some(shortcut) = parse_shortcut(text) else { continue };
-                // Bare keys belong to the text box while someone is typing.
-                let bare = shortcut.modifiers.is_none() && shortcut.logical_key != egui::Key::F11;
-                if (!typing || !bare) && i.consume_shortcut(&shortcut) {
-                    out.push(action);
-                }
-            }
-        });
-    }
-
-    pub fn frame(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        while let Ok(action) = self.runtime.rx.try_recv() {
-            self.dispatch(action);
-        }
-        while let Ok((key, shot, image)) = self.runtime.shots.try_recv() {
-            self.view.reader.receive(&ctx, &key, shot, image);
-        }
-
-        let mut out = Vec::new();
-        self.shortcuts(&ctx, &mut out);
-        if let Some(path) = ctx.input(|i| i.raw.dropped_files.iter().next().map(|f| f.path().to_path_buf())) {
-            out.push(Action::OpenPath(path));
-        }
-        for action in out.drain(..) {
-            self.dispatch(action);
-        }
-
-        self.view.focus_composer |= std::mem::take(&mut self.runtime.focus_composer);
-        self.view.focus_search |= std::mem::take(&mut self.runtime.focus_search);
-        ui::draw(ui, &mut self.state, &mut self.view, &self.runtime.engine, &mut out);
-        let acted = !out.is_empty();
-        for action in out {
-            self.dispatch(action);
-        }
-        if acted {
-            ctx.request_repaint();
-        }
-    }
-}
-
-/// "ctrl+shift+j" as egui understands it.
-pub fn parse_shortcut(text: &str) -> Option<egui::KeyboardShortcut> {
-    let mut modifiers = egui::Modifiers::NONE;
-    // "ctrl++" means the plus key, so split off the key first.
-    let (mods, key) = match text.strip_suffix("++") {
-        Some(m) => (m, "+"),
-        None => text.rsplit_once('+').unwrap_or(("", text)),
+    let icon = image::load_from_memory(include_bytes!("../assets/icon/icon-256.png"))
+        .expect("the built-in icon is a valid PNG")
+        .into_rgba8();
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(None, size(px(1360.0), px(860.0)), cx)),
+        window_min_size: Some(size(px(640.0), px(480.0))),
+        window_decorations: Some(WindowDecorations::Client),
+        app_id: Some("txtpromto".into()),
+        icon: Some(Arc::new(icon)),
+        ..TitleBar::window_options()
     };
-    for m in mods.split('+').filter(|m| !m.is_empty()) {
-        modifiers = modifiers
-            | match m {
-                "ctrl" => egui::Modifiers::COMMAND,
-                "shift" => egui::Modifiers::SHIFT,
-                "alt" => egui::Modifiers::ALT,
-                _ => return None,
-            };
-    }
-    let key = egui::Key::ALL
-        .iter()
-        .copied()
-        .find(|k| k.name().eq_ignore_ascii_case(key) || k.symbol_or_name().eq_ignore_ascii_case(key))
-        .or_else(|| egui::Key::from_name(key))
-        .or(match key {
-            "arrowright" => Some(egui::Key::ArrowRight),
-            "arrowleft" => Some(egui::Key::ArrowLeft),
-            "arrowup" => Some(egui::Key::ArrowUp),
-            "arrowdown" => Some(egui::Key::ArrowDown),
-            _ => None,
-        })?;
-    Some(egui::KeyboardShortcut::new(modifiers, key))
+    gpui_kit::open_window(options, cx, move |window, cx| {
+        window.set_window_title("txtPromto");
+        cx.new(|cx| Shell::new(model, window, cx))
+    })
+    .detach_and_log_err(cx);
+    cx.activate(true);
 }
 
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.frame(ui);
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if self.persist {
-            runtime::save_memory(&self.state);
-            runtime::save_settings(&self.state.settings);
-        }
-        // Leave the screen as we found it.
-        if let Some(before) = self.state.light.backlight_before {
-            let _ = crate::light::set_backlight(before);
-        }
-    }
+pub fn run(file: Option<PathBuf>) {
+    gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| start(file, cx));
 }

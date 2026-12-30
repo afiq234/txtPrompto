@@ -1,35 +1,47 @@
+[workspace]
+members = ["crates/kit", "crates/roadmap"]
+
 [package]
 name = "txtpromto"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 
 [dependencies]
 base64 = "0.23.1"
 dirs = "7.0.0"
-eframe = { version = "0.38.1", default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "accesskit"] }
-egui-phosphor = "0.15"
-egui_commonmark = { version = "0.27", default-features = false, features = ["pulldown_cmark"] }
+fontdb = "0.23"
+futures = "0.3"
+gpui-kit = "1"
 htmd = "0.8.1"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 jiff = "1.1.1"
 pdfium-render = "0.9.8"
+promto-kit = { path = "crates/kit" }
+promto-roadmap = { path = "crates/roadmap" }
 pulldown-cmark = { version = "0.13", default-features = false }
 rfd = "0.18"
 roxmltree = "0.21.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11"
 toml = "1"
 ureq = { version = "3", features = ["json"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-egui_kittest = { version = "0.38.1", features = ["wgpu", "snapshot", "eframe"] }
+gpui-kit = { version = "1", features = ["test-support"] }
 
 [target."cfg(windows)".dependencies]
 windows = { version = "0.101.0", features = ["Devices_Sensors"] }
 
+# Builds for development and tests take far less disk this way. Crashes still
+# name the file and line in this code. For a debugger, set debug = "full".
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
 
 [profile.release]
 lto = "thin"

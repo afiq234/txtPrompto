@@ -1,0 +1,8 @@
+# Load fontconfig when the app starts instead of linking to it, so building on
+# Linux does not need its development files.
+[env]
+RUST_FONTCONFIG_DLOPEN = "1"
+
+# Windows does not come with the C library Visual Studio links to.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

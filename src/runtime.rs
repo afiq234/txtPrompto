@@ -4,35 +4,42 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::mpsc::{Receiver, Sender, channel},
+    sync::{
+        Arc,
+        mpsc::{Receiver, Sender, channel},
+    },
 };
 
-use eframe::egui;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
-    action::{Action, Effect},
+    action::{Action, Effect, HostRequest},
     ai::{self, AiEvent, Cancel, Request},
+    color::Picture,
     data,
     doc::{
         self,
         engine::{Engine, FromEngine, Shot, ToEngine},
     },
     light,
-    state::{BookMemory, Settings, State},
+    state::{BookMemory, Phase, Settings, State},
+    upgrade::{self, Installed},
 };
+
+/// Called from any thread when there is something to receive.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// A sender that also wakes the window.
 #[derive(Clone)]
 pub struct Bus {
     tx: Sender<Action>,
-    ctx: egui::Context,
+    wake: Wake,
 }
 
 impl Bus {
     pub fn send(&self, action: Action) -> bool {
         let ok = self.tx.send(action).is_ok();
-        self.ctx.request_repaint();
+        (self.wake)();
         ok
     }
 }
@@ -42,18 +49,21 @@ pub struct Runtime {
     pub rx: Receiver<Action>,
     /// Finished page pictures, kept apart from actions because they are big
     /// and belong to the view, not the state.
-    pub shots: Receiver<(String, Shot, egui::ColorImage)>,
+    pub shots: Receiver<(String, Shot, Picture)>,
+    /// The fronts of books on the home screen.
+    pub covers: Receiver<(PathBuf, Picture)>,
     pub engine: Engine,
     running: HashMap<u64, Cancel>,
-    pub focus_composer: bool,
-    pub focus_search: bool,
+    /// This copy, if it can replace itself.
+    installed: Option<Installed>,
 }
 
 impl Runtime {
-    pub fn new(ctx: &egui::Context, watch_light: Option<Vec<data::ClockPoint>>) -> Self {
+    pub fn new(wake: Wake, watch_light: Option<Vec<data::ClockPoint>>) -> Self {
         let (tx, rx) = channel();
-        let bus = Bus { tx, ctx: ctx.clone() };
+        let bus = Bus { tx, wake };
         let (shot_tx, shots) = channel();
+        let (cover_tx, covers) = channel();
         let out = bus.clone();
         let engine = Engine::start(move |msg| match msg {
             FromEngine::Opened(path, result) => {
@@ -66,19 +76,68 @@ impl Runtime {
             FromEngine::Text(key, page, text) => {
                 out.send(Action::PageText(key, page, text));
             }
+            FromEngine::Edited(key, rev, result) => {
+                out.send(Action::Edited(key, rev, result));
+            }
+            FromEngine::Look(key, look) => {
+                out.send(Action::Look(key, look));
+            }
+            FromEngine::Saved(key, result) => {
+                out.send(Action::Saved(key, result));
+            }
             FromEngine::Shot(key, shot, img) => {
                 let _ = shot_tx.send((key, shot, img));
-                out.ctx.request_repaint();
+                (out.wake)();
+            }
+            FromEngine::Cover(path, img) => {
+                let _ = cover_tx.send((path, img));
+                (out.wake)();
             }
         });
         if let Some(clock) = watch_light {
             let out = bus.clone();
             std::thread::spawn(move || light::watch(clock, |r| out.send(Action::Light(r))));
         }
-        Self { bus, rx, shots, engine, running: HashMap::new(), focus_composer: false, focus_search: false }
+        Self { bus, rx, shots, covers, engine, running: HashMap::new(), installed: None }
     }
 
-    pub fn run(&mut self, state: &mut State, effect: Effect) {
+    /// Look for new versions from now on. False if this copy cannot be replaced.
+    pub fn watch_updates(&mut self) -> bool {
+        self.installed = Installed::find();
+        if self.installed.is_some() {
+            let bus = self.bus.clone();
+            std::thread::spawn(move || {
+                // Opening the app comes first.
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                while bus.send(Action::UpdateDue) {
+                    std::thread::sleep(upgrade::EVERY);
+                }
+            });
+        }
+        self.installed.is_some()
+    }
+
+    /// Put a downloaded version in place, as the last thing the app does.
+    pub fn upgrade(&self, state: &State) {
+        let (file, restart) = match &state.upgrade.phase {
+            Phase::Ready { file, .. } if state.settings.auto_update => (file, false),
+            Phase::Installing { file, .. } if state.upgrade.restart => (file, true),
+            _ => return,
+        };
+        if let Some(Err(e)) = self.installed.as_ref().map(|i| i.finish(file, restart)) {
+            eprintln!("txtpromto: could not start the update: {e}");
+        }
+    }
+
+    /// Wait for the edited copy to be on disk, as the app is about to end.
+    pub fn finish(&self) {
+        let (tx, rx) = channel();
+        self.engine.send(ToEngine::Flush(tx));
+        let _ = rx.recv_timeout(std::time::Duration::from_secs(30));
+    }
+
+    /// Carries out one effect, or hands back what only the window can do.
+    pub fn run(&mut self, state: &mut State, effect: Effect) -> Option<HostRequest> {
         match effect {
             Effect::PickFile => {
                 let bus = self.bus.clone();
@@ -98,6 +157,27 @@ impl Runtime {
                 state.book = None;
                 state.chat = Default::default();
                 self.engine.send(ToEngine::Close);
+            }
+            Effect::Edit { rev, edits } => self.engine.send(ToEngine::Edit { rev, edits }),
+            Effect::Look(page, index) => self.engine.send(ToEngine::Look(page, index)),
+            Effect::SaveCopy(path) => self.engine.send(ToEngine::SaveAs(path)),
+            Effect::PickCopy(near) => {
+                let bus = self.bus.clone();
+                std::thread::spawn(move || {
+                    let mut dialog = rfd::FileDialog::new().set_title("Save the edited copy").add_filter("PDF", &["pdf"]);
+                    if let Some(name) = near.file_name() {
+                        dialog = dialog.set_file_name(name.to_string_lossy());
+                    }
+                    if let Some(folder) = near.parent() {
+                        dialog = dialog.set_directory(folder);
+                    }
+                    if let Some(mut path) = dialog.save_file() {
+                        if path.extension().is_none() {
+                            path.set_extension("pdf");
+                        }
+                        bus.send(Action::SaveCopyTo(path));
+                    }
+                });
             }
             Effect::Ask { job, request, page_image } => {
                 let bus = self.bus.clone();
@@ -132,7 +212,6 @@ impl Runtime {
                     });
                 }
             }
-            Effect::Copy(text) => self.bus.ctx.copy_text(text),
             Effect::Export { name, text } => {
                 let bus = self.bus.clone();
                 std::thread::spawn(move || {
@@ -151,6 +230,8 @@ impl Runtime {
             }
             Effect::SaveSettings => save_settings(&state.settings),
             Effect::SaveMemory => save_memory(state),
+            // The model keeps the time, as it has a clock that tests can move.
+            Effect::NudgeTimeout => {}
             Effect::ReadBacklight => {
                 let bus = self.bus.clone();
                 std::thread::spawn(move || bus.send(Action::BacklightWas(light::backlight())));
@@ -163,12 +244,27 @@ impl Runtime {
                     }
                 });
             }
-            Effect::FocusComposer => self.focus_composer = true,
-            Effect::FocusSearch => self.focus_search = true,
-            Effect::Fullscreen(on) => {
-                self.bus.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+            Effect::CheckUpdate => {
+                if let Some(installed) = self.installed.clone() {
+                    let bus = self.bus.clone();
+                    let development = state.settings.development_builds;
+                    std::thread::spawn(move || {
+                        let end = installed.fetch(development, &mut |phase| {
+                            bus.send(Action::Upgrade(phase));
+                        });
+                        bus.send(Action::Upgrade(end.unwrap_or_else(Phase::Failed)));
+                    });
+                }
             }
+            Effect::PrepareUpdate(file) => {
+                if let Some(installed) = self.installed.clone() {
+                    let bus = self.bus.clone();
+                    std::thread::spawn(move || bus.send(Action::UpdatePrepared(installed.prepare(&file))));
+                }
+            }
+            Effect::Host(request) => return Some(request),
         }
+        None
     }
 
     fn start(
@@ -210,12 +306,12 @@ pub fn unfence(text: &str) -> &str {
     }
 }
 
-fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
 /// Write beside the target and rename, so a crash cannot leave half a file.
-fn write_json<T: Serialize>(path: &Path, value: &T) {
+pub fn write_json<T: Serialize>(path: &Path, value: &T) {
     let write = || -> std::io::Result<()> {
         std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
         let part = path.with_extension("part");
