@@ -4,8 +4,8 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, Entity, HeadlessAppContext, MouseButton, Pixels, Point, Window,
-    WindowBounds, WindowOptions, assets::AllAssets, point, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, Entity, HeadlessAppContext, InputEvent, Modifiers, ModifiersChangedEvent,
+    MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, Window, WindowBounds, WindowOptions, assets::AllAssets, point, px, size,
     test::{TestEventExt, TestQueryExt, TestWindowExt},
 };
 use txtpromto::{
@@ -16,6 +16,15 @@ use txtpromto::{
     data::Tables,
     state::{Dialog, Face, Loading, Mode, Phase, Settings, State},
     ui::{model::AppModel, shell::Shell, style},
+};
+
+/// Command on macOS.
+const CTRL: Modifiers = Modifiers {
+    control: !cfg!(target_os = "macos"),
+    platform: cfg!(target_os = "macos"),
+    alt: false,
+    shift: false,
+    function: false,
 };
 
 struct Ui {
@@ -186,6 +195,18 @@ impl Ui {
             window.pointer_up(to, MouseButton::Left, cx);
         });
         self.settle();
+    }
+
+    fn hold(&mut self, modifiers: Modifiers) {
+        let event = ModifiersChangedEvent { modifiers, capslock: Default::default() };
+        self.with(|window, cx| {
+            window.dispatch_event(event.to_platform_input(), cx);
+        });
+    }
+
+    fn lens(&mut self) -> bool {
+        let shell = self.shell.clone();
+        self.cx.update(|cx| shell.read(cx).reader.read(cx).lens_is_on())
     }
 
     fn selected(&mut self) -> String {
@@ -1120,4 +1141,108 @@ fn a_ready_update_shows_in_the_title_bar_and_settings() {
         assert!(ui.read(|s| matches!(s.upgrade.phase, Phase::Installing { .. })));
         assert!(!ui.shows("Restart to Update"));
     }
+}
+
+/// How much neighbouring pixels differ, from left to right, around a point.
+fn sharpness(img: &image::RgbaImage, x: u32, y: u32, half: u32) -> u64 {
+    let light = |x, y| i64::from(img.get_pixel(x, y)[1]);
+    let area = (y - half..y + half).flat_map(|y| (x - half..x + half).map(move |x| (x, y)));
+    area.map(|(x, y)| light(x, y).abs_diff(light(x + 1, y))).sum()
+}
+
+#[test]
+fn holding_ctrl_magnifies_here_and_blurs_the_rest() {
+    // Text that wraps, in several styles, and enough of it to fill the window.
+    let dir = std::env::temp_dir().join(format!("txtpromto-lens-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let words = "The moon pulls **hardest** on the water nearest to it, less on the *Earth itself*, and least on the water behind, so the far ocean is `left behind` and a second bulge appears there.";
+    let long = dir.join("long.md");
+    std::fs::write(&long, format!("# The Tidal Clock\n\n{}", format!("{words} {words}\n\n- {words}\n\n").repeat(4))).unwrap();
+    for (book, name, theme) in [("tides.pdf", "pdf", "daylight"), (long.to_str().unwrap(), "text", "dusk")] {
+        let mut ui = start(theme, |s, _| s.assistant_open = false);
+        ui.open(book);
+        let at = point(px(560.0), px(330.0));
+        ui.with(|window, cx| window.pointer_move(at, None, cx));
+        let before = ui.shot(&format!("lens-{name}-before"));
+
+        ui.hold(CTRL);
+        ui.frame();
+        assert!(!ui.lens(), "a shortcut does not flash it");
+        ui.settle();
+        ui.settle();
+        assert!(ui.lens());
+        let during = ui.shot(&format!("lens-{name}"));
+        let k = during.width() as f32 / 1280.0;
+        let sharp = |img, x: f32, y: f32| sharpness(img, (x * k) as u32, (y * k) as u32, (50.0 * k) as u32);
+        assert!(sharp(&during, 560.0, 330.0) > 2 * sharp(&during, 860.0, 487.0), "{book}: clear in the glass only");
+        assert!(3 * sharp(&during, 860.0, 487.0) < sharp(&before, 860.0, 487.0), "{book}: blurred outside");
+
+        // The glass goes where the pointer goes.
+        ui.with(|window, cx| window.pointer_move(point(px(860.0), px(487.0)), None, cx));
+        ui.settle();
+        let moved = ui.shot(&format!("lens-{name}-moved"));
+        assert!(sharp(&moved, 860.0, 487.0) > 2 * sharp(&moved, 560.0, 330.0), "{book}: it follows the pointer");
+
+        ui.with(|window, cx| window.pointer_move(at, None, cx));
+        ui.hold(Modifiers::none());
+        ui.settle();
+        assert!(!ui.lens());
+        assert_eq!(before, ui.shot(&format!("lens-{name}-after")), "{book}: nothing is left of it");
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn a_shortcut_puts_the_lens_away() {
+    let mut ui = start("dusk", |_, _| {});
+    ui.open("tides.pdf");
+    ui.with(|window, cx| window.pointer_move(point(px(400.0), px(330.0)), None, cx));
+    ui.hold(CTRL);
+    ui.press("ctrl-j");
+    ui.settle();
+    assert!(!ui.lens(), "Ctrl is still down, but was meant for the shortcut");
+    ui.hold(Modifiers::none());
+    ui.hold(CTRL);
+    ui.settle();
+    ui.settle();
+    assert!(ui.lens());
+    ui.press("ctrl-j");
+    assert!(!ui.lens());
+}
+
+#[test]
+fn the_wheel_zooms_without_the_lens_and_moves_the_page_under_it() {
+    let mut ui = start("dusk", |_, _| {});
+    ui.open("tides.pdf");
+    let at = point(px(400.0), px(330.0));
+    ui.with(|window, cx| window.pointer_move(at, None, cx));
+    let wheel = |ui: &mut Ui| {
+        let delta = ScrollDelta::Pixels(point(px(0.0), px(-60.0)));
+        let event = ScrollEvent { position: at, delta, modifiers: CTRL, ..Default::default() };
+        ui.with(|window, cx| {
+            window.dispatch_event(event.to_platform_input(), cx);
+        });
+        ui.settle();
+        ui.settle();
+    };
+    let now = |ui: &mut Ui| {
+        let shell = ui.shell.clone();
+        let scale = ui.read(|s| s.book.as_ref().unwrap().scale);
+        (scale, ui.cx.update(|cx| shell.read(cx).reader.read(cx).place_of(0, [0.0; 4]).unwrap().top()))
+    };
+    let (scale, _) = now(&mut ui);
+    ui.hold(CTRL);
+    wheel(&mut ui);
+    let (smaller, top) = now(&mut ui);
+    assert!(smaller < scale, "Ctrl and the wheel still zoom");
+    assert!(!ui.lens(), "and do not bring up the lens");
+
+    ui.hold(Modifiers::none());
+    ui.hold(CTRL);
+    ui.settle();
+    ui.settle();
+    assert!(ui.lens());
+    wheel(&mut ui);
+    let (same, higher) = now(&mut ui);
+    assert!(ui.lens() && same == smaller && higher < top, "{same} {smaller} {higher:?} {top:?}");
 }

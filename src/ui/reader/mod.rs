@@ -2,13 +2,14 @@
 //! that appear beside a selection.
 //!
 //! `geometry` knows where things are, `flow` lays out text, `bars` holds the
-//! controls around them. This file keeps the scroll position, pictures and
+//! controls around them, `lens` is the focus magnifier. This file keeps the scroll position, pictures and
 //! pointer, and puts it all on screen.
 
 mod bars;
 mod editing;
 pub mod flow;
 pub mod geometry;
+mod lens;
 
 use std::{
     collections::HashMap,
@@ -24,6 +25,7 @@ use self::{
     editing::EditForm,
     flow::{FlowLayout, Look},
     geometry::{GAP, MARGIN, Stack, nearest, room_for_two, word_at},
+    lens::{Lens, POWER, around_edge},
 };
 use super::{
     model::{AppModel, ModelEvent, act, on_click},
@@ -80,6 +82,7 @@ pub struct Reader {
     /// Comments on screen.
     notes: Vec<(Bounds<Pixels>, SharedString)>,
     form: Option<Entity<EditForm>>,
+    lens: Lens,
     _subscriptions: [Subscription; 2],
 }
 
@@ -90,10 +93,12 @@ struct Press {
 }
 
 /// What to paint, worked out before painting starts.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Scene {
     fills: Vec<(Bounds<Pixels>, Hsla, Pixels)>,
     pictures: Vec<(Bounds<Pixels>, Arc<RenderImage>)>,
+    /// The page each picture is of.
+    pages: Vec<usize>,
     frames: Vec<(Bounds<Pixels>, Hsla)>,
     marks: Vec<(Bounds<Pixels>, Hsla)>,
     /// New text as it is being typed, with the box around it.
@@ -101,6 +106,8 @@ struct Scene {
     /// Paint the laid-out text at this place.
     text: Option<Point<Pixels>>,
     cursor: Option<Hitbox>,
+    /// Blurred, as only what is in the lens is to be read.
+    soft: bool,
 }
 
 impl Reader {
@@ -123,8 +130,16 @@ impl Reader {
                     && *key == this.book
                     && let Some(image) = render_image(picture)
                 {
-                    let old = this.pictures.insert(shot.page, (*shot, image));
-                    this.dropped.extend(old.map(|(_, i)| i));
+                    if this.lens.want_fine == Some(*shot) {
+                        // Too late to be of use once the lens is gone.
+                        if this.lens_is_on() {
+                            let old = this.lens.fine.replace((*shot, image));
+                            this.dropped.extend(old.map(|(_, i)| i));
+                        }
+                    } else {
+                        let old = this.pictures.insert(shot.page, (*shot, image));
+                        this.dropped.extend(old.map(|(_, i)| i));
+                    }
                     cx.notify();
                 }
             }),
@@ -150,6 +165,7 @@ impl Reader {
             tools_width: px(480.0),
             notes: Vec::new(),
             form: None,
+            lens: Lens::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -159,6 +175,9 @@ impl Reader {
         self.scroll = ScrollHandle::new();
         self.dropped.extend(self.pictures.drain().map(|(_, (_, i))| i));
         self.asked.clear();
+        let lens = &mut self.lens;
+        self.dropped.extend(lens.soft.drain(..).chain(lens.fine.take()).map(|(_, i)| i));
+        (lens.want_fine, lens.scene) = (None, None);
         (self.waiting, self.stack, self.flow, self.flow_page) = (None, None, None, None);
         (self.press, self.chosen, self.jump) = (None, None, None);
         self.anchor = (0, 0.0);
@@ -319,6 +338,7 @@ impl Reader {
         self.view = window.content_mask().bounds;
         self.origin = bounds.origin;
         self.chosen = None;
+        let glass = self.lens_at(window, cx);
         let Some(stack) = &self.stack else { return scene };
         let s = &self.model.read(cx).state;
         let Some(b) = &s.book else { return scene };
@@ -347,6 +367,7 @@ impl Reader {
             };
             if let Some((_, image)) = self.pictures.get(&page).filter(|(_, i)| fits(i)) {
                 scene.pictures.push((rect, image.clone()));
+                scene.pages.push(page);
             }
             scene.frames.push((rect, hsla(t.border)));
             let Some(text) = &b.texts[page] else { continue };
@@ -389,6 +410,21 @@ impl Reader {
         let far: Vec<usize> = self.pictures.keys().copied().filter(|p| !near.contains(p)).collect();
         self.dropped.extend(far.iter().filter_map(|p| self.pictures.remove(p)).map(|(_, i)| i));
         want.retain(|z| self.pictures.get(&z.page).is_none_or(|(have, _)| have != z));
+        self.lens.want_fine = match glass.and_then(|at| self.point_at(at)) {
+            Some((page, _)) => {
+                let usual = shot(page);
+                let width = (usual.width as f32 * POWER).round() as u32;
+                Some(Shot { width: width.min(MAX_PIXELS), ..usual }).filter(|fine| *fine != usual)
+            }
+            // One still being drawn may arrive, unless it is now the usual size.
+            None => self.lens.want_fine.filter(|z| !want.contains(z)),
+        };
+        if let Some(fine) = self.lens.want_fine.filter(|_| glass.is_some())
+            && self.lens.fine.as_ref().is_none_or(|(have, _)| *have != fine)
+        {
+            let next = want.iter().take_while(|z| (first..=last).contains(&z.page)).count();
+            want.insert(next, fine);
+        }
         if want != self.asked {
             self.model.read(cx).want(want.clone());
             self.asked = want;
@@ -488,7 +524,8 @@ impl Reader {
             window.paint_quad(gpui_kit::fill(rect, color).corner_radii(round));
         }
         for (rect, image) in scene.pictures {
-            window.paint_image(rect, rect, Corners::all(px(3.0)), image, 0, false).ok();
+            let whole = if scene.soft { around_edge(rect, &image) } else { rect };
+            window.paint_image(rect, whole, Corners::all(px(3.0)), image, 0, false).ok();
         }
         for (rect, color) in scene.frames {
             window.paint_quad(outline(rect.dilate(px(1.0)), color, BorderStyle::Solid).corner_radii(px(3.0)));
@@ -504,7 +541,9 @@ impl Reader {
                 line.paint(at, step, TextAlign::Left, None, window, cx).ok();
             }
         }
-        if let (Some(origin), Some(flow)) = (scene.text, &self.flow) {
+        if let Some(origin) = scene.text.filter(|_| scene.soft) {
+            self.paint_soft_text(origin, window, cx);
+        } else if let (Some(origin), Some(flow)) = (scene.text, &self.flow) {
             for l in &flow.blocks {
                 let at = origin + l.at;
                 if Bounds::new(at, l.block.size()).dilate(px(20.0)).intersects(&self.view) {
@@ -557,6 +596,30 @@ impl Reader {
         }
     }
 
+    /// With the lens up, keep the scene for it and blur the one behind it.
+    fn look_through(&mut self, scene: &mut Scene, window: &Window, cx: &App) {
+        self.lens.scene = None;
+        let Some(at) = self.lens_at(window, cx) else { return };
+        let mut clear = scene.clone();
+        if let Some(b) = &self.model.read(cx).state.book {
+            let widths: Vec<f32> = b.info.sizes.iter().map(|z| z[0]).collect();
+            for (page, shown) in scene.pages.iter().zip(&mut scene.pictures) {
+                let Some((shot, image)) = self.pictures.get(page).cloned() else { continue };
+                if let Some(soft) = self.softened(shot, &image, widths[*page]) {
+                    shown.1 = soft;
+                }
+            }
+        }
+        if let Some((fine, image)) = &self.lens.fine
+            && self.lens.want_fine == Some(*fine)
+            && let Some(i) = clear.pages.iter().position(|p| *p == fine.page)
+        {
+            clear.pictures[i].1 = image.clone();
+        }
+        scene.soft = true;
+        self.lens.scene = Some((at, clear));
+    }
+
     /// The scrolling part: `content` big, painted by `scene`.
     fn canvas(
         &self,
@@ -570,6 +633,7 @@ impl Reader {
                 before.update(cx, |this, cx| {
                     let mut made = scene(this, bounds, window, cx);
                     made.cursor = this.cursor(window, cx);
+                    this.look_through(&mut made, window, cx);
                     made
                 })
             },
@@ -590,7 +654,9 @@ impl Reader {
             .track_scroll(&self.scroll)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::pressed))
             .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
-                if e.modifiers.secondary(cx) && !this.is_flowing(cx) {
+                // Under the lens the wheel moves the page along, to read on.
+                if e.modifiers.secondary(cx) && !this.is_flowing(cx) && !this.lens_is_on() {
+                    this.drop_lens(cx);
                     let turned = f32::from(e.delta.pixel_delta(px(20.0)).y);
                     this.zoom_by((turned * 0.004).exp(), cx);
                     cx.stop_propagation();
@@ -890,8 +956,22 @@ impl Render for Reader {
                                             .justify_center()
                                             .child(Loader::new("drawing-page", "Drawing the page").motion(how).bare())
                                     })
-                                    .when(!flowing, |s| s.children(this.comments(cx)))
-                                    .children(this.tools(cx))
+                                    .map(|s| {
+                                        if this.lens.scene.is_some() {
+                                            let glass = cx.entity();
+                                            return s.child(
+                                                canvas(
+                                                    |_, _, _| {},
+                                                    move |_, (), window, cx| {
+                                                        glass.update(cx, |this, cx| this.paint_lens(window, cx));
+                                                    },
+                                                )
+                                                .absolute()
+                                                .inset_0(),
+                                            );
+                                        }
+                                        s.when(!flowing, |s| s.children(this.comments(cx))).children(this.tools(cx))
+                                    })
                             })
                         })),
                     )

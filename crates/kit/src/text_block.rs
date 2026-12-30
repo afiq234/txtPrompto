@@ -23,6 +23,10 @@ pub struct TextBlock {
     rows: usize,
     line_height: Pixels,
     width: Pixels,
+    /// What it was shaped from.
+    text: String,
+    size: Pixels,
+    runs: Vec<TextRun>,
 }
 
 impl TextBlock {
@@ -50,7 +54,36 @@ impl TextBlock {
             lines.push(Line { start, rows, row: first, shaped });
             start += len + 1;
         }
-        Self { lines, bytes, rows: row.max(1), line_height, width: widest }
+        let (text, runs) = (text.to_owned(), runs.to_vec());
+        Self { lines, bytes, rows: row.max(1), line_height, width: widest, text, size, runs }
+    }
+
+    /// The same text at another size and strength, broken into the same rows,
+    /// so that everything is where it was, only `scale` times as far.
+    pub fn redrawn(&self, scale: f32, opacity: f32, window: &Window) -> Self {
+        let mut lines = Vec::new();
+        for line in &self.lines {
+            for (i, from) in line.rows.iter().enumerate() {
+                let to = line.rows.get(i + 1).copied().unwrap_or(line.shaped.len());
+                let part = line.start + from..line.start + to;
+                let runs = runs_within(&self.runs, &part, opacity);
+                let text = SharedString::from(self.text[part.clone()].to_owned());
+                let shaped = window.text_system().shape_text(text, self.size * scale, &runs, None, None);
+                if let Some(shaped) = shaped.ok().and_then(|s| s.into_iter().next()) {
+                    lines.push(Line { start: part.start, rows: vec![0], row: line.row + i, shaped });
+                }
+            }
+        }
+        Self {
+            lines,
+            bytes: self.bytes.clone(),
+            rows: self.rows,
+            line_height: self.line_height * scale,
+            width: self.width * scale,
+            text: self.text.clone(),
+            size: self.size * scale,
+            runs: runs_within(&self.runs, &(0..self.text.len()), opacity),
+        }
     }
 
     /// Characters in the block.
@@ -102,9 +135,39 @@ impl TextBlock {
     }
 
     pub fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        let seen = window.content_mask().bounds;
         for line in &self.lines {
             let at = origin + point(px(0.0), self.line_height * line.row as f32);
-            line.shaped.paint(at, self.line_height, TextAlign::Left, None, window, cx).ok();
+            // Letters may reach a little over their line.
+            let bottom = at.y + self.line_height * line.rows.len() as f32;
+            if bottom + self.line_height < seen.top() || at.y - self.line_height > seen.bottom() {
+                continue;
+            }
+            // GPUI skips letters by how tall the font is, measured from the top
+            // of the line. Without the space around a row, that is where they are.
+            let layout = &line.shaped.unwrapped_layout;
+            let tight = (layout.ascent + layout.descent).min(self.line_height);
+            let (at, height) = if line.rows.len() == 1 {
+                (at + point(px(0.0), (self.line_height - tight) / 2.0), tight)
+            } else {
+                (at, self.line_height)
+            };
+            line.shaped.paint(at, height, TextAlign::Left, None, window, cx).ok();
         }
     }
+}
+
+/// The styles of a part of the text, which is counted in bytes.
+fn runs_within(runs: &[TextRun], part: &Range<usize>, opacity: f32) -> Vec<TextRun> {
+    let mut start = 0;
+    let mut out = Vec::new();
+    for run in runs {
+        let end = start + run.len;
+        let len = end.min(part.end).saturating_sub(start.max(part.start));
+        if len > 0 {
+            out.push(TextRun { len, color: run.color.opacity(opacity), ..run.clone() });
+        }
+        start = end;
+    }
+    out
 }

@@ -216,6 +216,7 @@ Every command is also in the menus and in the command palette (Ctrl+Shift+P).
 | Ctrl+Shift+E | Edit a PDF |
 | Ctrl+Shift+P | Every command |
 | F11 | Focus mode |
+| Hold Ctrl | Focus magnifier: enlarge what is under the pointer and blur the rest |
 
 ## Make it yours
 

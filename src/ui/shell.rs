@@ -66,6 +66,16 @@ impl Shell {
             cx.observe_window_appearance(window, |this, window, cx| this.appearance(window, cx)),
             // Without a focus no shortcut would work.
             cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)),
+            // Ctrl held with another key is a shortcut, not a wish for the lens.
+            cx.intercept_keystrokes({
+                let reader = reader.clone();
+                move |_, _, cx| reader.update(cx, |r, cx| r.drop_lens(cx))
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() {
+                    this.reader.update(cx, |r, cx| r.window_left(cx));
+                }
+            }),
         ];
         let this = Self {
             title_bar: cx.new(|cx| TitleBar::new(model.clone(), window, cx)),
@@ -280,6 +290,9 @@ impl Render for Shell {
             .font_family(p.font.clone())
             .text_size(p.font_size)
             .on_action(cx.listener(Self::invoke))
+            .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, _, cx| {
+                this.reader.update(cx, |r, cx| r.modifiers_changed(e.modifiers, cx));
+            }))
             .on_action(cx.listener(|this, _: &OpenMenuBar, window, cx| {
                 this.title_bar.update(cx, |t, cx| t.open_menus(window, cx));
             }))

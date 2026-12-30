@@ -74,7 +74,9 @@ pub fn shortcut_list(model: &Entity<AppModel>, cx: &App) -> Div {
     let commands = Cmd::ALL.iter().map(|c| (c.label().trim_end_matches('…').to_owned(), keys_of(&s.tables, *c)));
     let assists = s.tables.assists.row.iter().filter(|a| !a.key.is_empty());
     let assists = assists.map(|a| (a.label.clone(), vec![pretty_keys(&a.key)]));
-    let rows = commands.chain(assists).filter(|(_, keys)| !keys.is_empty()).map(|(label, keys)| {
+    // Held, not pressed, so it is not in the tables.
+    let lens = ("Focus Magnifier".to_owned(), vec![format!("Hold {}", pretty_keys("ctrl"))]);
+    let rows = commands.chain(assists).chain([lens]).filter(|(_, keys)| !keys.is_empty()).map(|(label, keys)| {
         let keys = keys.into_iter().map(|k| {
             div().px_1().rounded_sm().border_1().border_color(p.border).bg(p.panel).text_size(p.small()).child(k)
         });
