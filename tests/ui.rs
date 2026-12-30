@@ -1325,6 +1325,13 @@ fn the_lens_waits_while_a_page_turns() {
             let shell = ui.shell.clone();
             ui.cx.update(|cx| shell.read(cx).reader.read(cx).is_turning())
         };
+        // One that arrives later would show in the second picture only.
+        if name == "pdf" {
+            ui.until("all pictures", |ui| {
+                let shell = ui.shell.clone();
+                ui.cx.update(|cx| shell.read(cx).reader.read(cx).picture_count()) == 3
+            });
+        }
         hold_turn(&mut ui, Some(0.5));
         ui.act(Action::Cmd(Cmd::NextPage));
         ui.settle();
