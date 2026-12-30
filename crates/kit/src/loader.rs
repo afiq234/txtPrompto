@@ -1,11 +1,14 @@
-//! What to watch while something loads: an open book with butterflies rising
-//! out of its pages.
+//! What to watch while something loads: a golden fox running round, or the
+//! same fox holding still.
 //!
-//! [`scene`] works out every shape from the moment alone, in a square one unit
-//! wide. It needs no window, so the drawing can be tested and any moment of it
-//! can be shown as a still picture.
+//! [`scene`] is the drawing that came before: an open book with butterflies
+//! rising out of its pages. It works out every shape from the moment alone, in
+//! a square one unit wide.
 
-use std::{f32::consts::TAU, time::Duration};
+use std::{
+    f32::consts::TAU,
+    sync::{Arc, LazyLock},
+};
 
 use gpui_kit::{
     component::{Sizable, spinner::Spinner},
@@ -15,21 +18,40 @@ use gpui_kit::{
 
 use crate::ActivePalette;
 
-/// One time round: every butterfly has flown and the pages are back.
-const CYCLE: Duration = Duration::from_millis(7200);
+/// The golden fox, running round. Outside the fox the picture is clear.
+static FOX: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(ImageFormat::Webp, include_bytes!("../../../assets/loading/fox.webp").to_vec()))
+});
+/// The fox with an open book, turning page after page.
+static FOX_READING: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(ImageFormat::Webp, include_bytes!("../../../assets/loading/fox-reading.webp").to_vec()))
+});
+/// The fox curling up to sleep, and waking again.
+static FOX_SLEEPING: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(ImageFormat::Webp, include_bytes!("../../../assets/loading/fox-sleeping.webp").to_vec()))
+});
+/// The same fox, holding still.
+static FOX_STILL: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../../../assets/loading/fox-still.png").to_vec()))
+});
 const FLYERS: usize = 6;
 const PAGE_TURNS: f32 = 2.0;
 
 /// How much should move while loading.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Motion {
-    /// The book and its butterflies.
+    /// The golden fox, running round. (Called butterflies, after the
+    /// book and butterflies it replaced, so saved settings still mean it.)
     #[default]
     Butterflies,
     /// A plain spinner.
     Spinner,
-    /// The book, holding still.
+    /// The fox, holding still.
     Still,
+    /// The fox with an open book, turning page after page.
+    Reading,
+    /// The fox curling up to sleep, and waking again.
+    Sleeping,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -248,12 +270,11 @@ impl RenderOnce for Loader {
         let (small, muted, side) = (p.small(), p.muted, self.size);
         let picture = match self.motion {
             Motion::Spinner => Spinner::new().with_size(side.min(px(32.0))).color(p.accent).into_any_element(),
-            // A moment with every butterfly well spread.
-            Motion::Still => div().size(side).child(moment(0.06)).into_any_element(),
-            Motion::Butterflies => div()
-                .size(side)
-                .with_animation("flight", Animation::new(CYCLE).repeat().with_max_fps(60.0), |s, t| s.child(moment(t)))
-                .into_any_element(),
+            Motion::Still => img(ImageSource::Image(FOX_STILL.clone())).size(side).into_any_element(),
+            // Without an id the image keeps no state, and never leaves its first frame.
+            Motion::Butterflies => img(ImageSource::Image(FOX.clone())).size(side).id("fox").into_any_element(),
+            Motion::Reading => img(ImageSource::Image(FOX_READING.clone())).size(side).id("fox-reading").into_any_element(),
+            Motion::Sleeping => img(ImageSource::Image(FOX_SLEEPING.clone())).size(side).id("fox-sleeping").into_any_element(),
         };
         div()
             .id(self.id)
@@ -267,48 +288,6 @@ impl RenderOnce for Loader {
             .child(picture)
             .when(self.caption, |s| s.child(div().text_size(small).text_color(muted).child(self.label)))
     }
-}
-
-/// The drawing at one moment, filling the box it is put in.
-fn moment(t: f32) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, (), window, cx| {
-            let p = cx.palette().clone();
-            let paper = if p.dark { p.text.blend(p.bg.opacity(0.12)) } else { hsla(0.11, 0.5, 0.985, 1.0) };
-            let wing = |i: usize| match i % 3 {
-                0 => p.accent,
-                1 => Hsla { h: (p.accent.h + 0.42).fract(), s: 0.78, l: 0.62, a: 1.0 },
-                _ => Hsla { h: (p.accent.h + 0.72).fract(), s: 0.62, l: 0.64, a: 1.0 },
-            };
-            let side = bounds.size.width.min(bounds.size.height);
-            let at = |q: [f32; 2]| bounds.origin + point(side * q[0], side * q[1]);
-            for shape in scene(t) {
-                let mut path = PathBuilder::fill();
-                for step in &shape.steps {
-                    match *step {
-                        Step::Move(q) => path.move_to(at(q)),
-                        Step::Line(q) => path.line_to(at(q)),
-                        Step::Curve(c, q) => path.curve_to(at(q), at(c)),
-                    }
-                }
-                path.close();
-                let color = match shape.paint {
-                    Paint::Cover => p.accent,
-                    Paint::Paper => paper,
-                    Paint::PaperEdge => paper.blend(black().opacity(0.13)),
-                    Paint::Print => black().opacity(0.55),
-                    Paint::Body => p.text.blend(p.muted.opacity(0.3)),
-                    Paint::Wing(i) => wing(i),
-                    Paint::WingSpot(_) => white().opacity(0.55),
-                };
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color.opacity(color.a * shape.opacity));
-                }
-            }
-        },
-    )
-    .size_full()
 }
 
 #[cfg(test)]

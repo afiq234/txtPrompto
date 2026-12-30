@@ -44,12 +44,16 @@ pub enum Tab {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Loading {
-    /// A book with butterflies rising out of it.
+    /// The golden fox, running round.
     #[default]
     Butterflies,
     Spinner,
-    /// The same book, holding still.
+    /// The fox, holding still.
     Still,
+    /// The fox with an open book, turning page after page.
+    Reading,
+    /// The fox curling up to sleep, and waking again.
+    Sleeping,
 }
 
 /// What decides between the light theme and the dark one.

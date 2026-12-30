@@ -95,7 +95,11 @@ fn start(file: Option<PathBuf>, cx: &mut App) {
     };
     gpui_kit::open_window(options, cx, move |window, cx| {
         window.set_window_title("txtPromto");
-        cx.new(|cx| Shell::new(model, window, cx))
+        cx.new(|cx| {
+            let mut shell = Shell::new(model, window, cx);
+            shell.show_launch(cx);
+            shell
+        })
     })
     .detach_and_log_err(cx);
     cx.activate(true);
