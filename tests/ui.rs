@@ -528,6 +528,101 @@ fn a_background_leaves_the_book_alone() {
 }
 
 #[test]
+fn two_pages_side_by_side() {
+    for theme in ["daylight", "midnight"] {
+        let mut ui = start(theme, |_, _| {});
+        ui.open("tides.pdf");
+        let place = |ui: &mut Ui, page: usize| {
+            let shell = ui.shell.clone();
+            let size = ui.read(|s| s.book.as_ref().unwrap().info.sizes[page]);
+            ui.cx.update(|cx| shell.read(cx).reader.read(cx).place_of(page, [0.0, 0.0, size[0], size[1]]).unwrap())
+        };
+        let page = |ui: &mut Ui| ui.read(|s| s.book.as_ref().unwrap().page);
+        assert!(place(&mut ui, 1).top() > place(&mut ui, 0).bottom(), "one under another at first");
+
+        // The assistant is open, and there is still room for both.
+        ui.press("secondary-2");
+        let (left, right) = (place(&mut ui, 0), place(&mut ui, 1));
+        assert_eq!(left.top(), right.top());
+        assert!(left.right() < right.left() && left.left() > px(0.0) && right.right() < px(890.0), "{left:?} {right:?}");
+        let pictures = |ui: &mut Ui| {
+            let shell = ui.shell.clone();
+            ui.cx.update(|cx| shell.read(cx).reader.read(cx).picture_count())
+        };
+        ui.until("both pictures", |ui| pictures(ui) == 3);
+        ui.shot(&format!("two-pages-{theme}"));
+
+        // The page touched is the one the assistant is asked about, and it stays so.
+        ui.click_at(point(right.center().x, right.top() + px(20.0)));
+        assert_eq!(page(&mut ui), 1);
+
+        // From the end of the left page into the right one.
+        let texts = ui.read(|s| s.book.as_ref().unwrap().texts.clone());
+        let (a, b) = (texts[0].as_ref().unwrap(), texts[1].as_ref().unwrap());
+        let shell = ui.shell.clone();
+        let (from, to) = ui.cx.update(|cx| {
+            let reader = shell.read(cx).reader.read(cx);
+            (reader.place_of(0, a.boxes[2]).unwrap().center(), reader.place_of(1, b.boxes[4]).unwrap().center())
+        });
+        ui.drag(from, to);
+        let sel = ui.read(|s| s.book.as_ref().unwrap().selection.unwrap());
+        assert_eq!((sel.from.0, sel.to.0), (0, 1));
+        ui.shot(&format!("two-pages-selected-{theme}"));
+        ui.act(Action::Cmd(Cmd::ClearSelection));
+
+        ui.press("pagedown");
+        assert_eq!(page(&mut ui), 2);
+        ui.press("pageup");
+        assert_eq!(page(&mut ui), 0);
+        ui.act(Action::GoTo(1));
+        assert_eq!(page(&mut ui), 1, "a page on the right can be gone to");
+        ui.act(Action::Cmd(Cmd::FitPage));
+        let whole = place(&mut ui, 1);
+        assert!(whole.size.height < px(800.0) && page(&mut ui) == 1, "{whole:?}");
+        ui.shot(&format!("two-pages-whole-{theme}"));
+
+        // Back to one, still on the same page.
+        ui.press("secondary-2");
+        assert_eq!(page(&mut ui), 1);
+        assert!(place(&mut ui, 1).top() > place(&mut ui, 0).bottom());
+    }
+}
+
+#[test]
+fn two_pages_need_room() {
+    let mut ui = start_sized("dusk", 900.0, 700.0, |s, _| s.two_pages = true);
+    ui.open("tides.pdf");
+    let paired = |ui: &mut Ui| {
+        let shell = ui.shell.clone();
+        ui.cx.update(|cx| {
+            let reader = shell.read(cx).reader.read(cx);
+            let top = |p| reader.place_of(p, [0.0; 4]).unwrap().top();
+            (top(0) == top(1), top(1))
+        })
+    };
+    let near_the_top = |y: Pixels| y > px(60.0) && y < px(130.0);
+    assert!(!paired(&mut ui).0, "the assistant takes the room");
+    assert!(!ui.read(|s| s.book.as_ref().unwrap().room_for_two));
+    ui.act(Action::Cmd(Cmd::NextPage));
+    assert_eq!(ui.read(|s| s.book.as_ref().unwrap().page), 1);
+    assert!(near_the_top(paired(&mut ui).1));
+    ui.press("secondary-j");
+    let (both, top) = paired(&mut ui);
+    assert!(both, "closing it makes room");
+    assert!(near_the_top(top), "the page being read is still in view: {top:?}");
+    assert_eq!(ui.read(|s| s.book.as_ref().unwrap().page), 1, "and keeps the place");
+    ui.until("the picture of each page", |ui| {
+        let shell = ui.shell.clone();
+        ui.cx.update(|cx| (0..2).all(|p| shell.read(cx).reader.read(cx).picture_rev(p).is_some()))
+    });
+    ui.shot("two-pages-room");
+    ui.press("secondary-j");
+    let (both, top) = paired(&mut ui);
+    assert!(!both && near_the_top(top), "and back: {top:?}");
+    assert_eq!(ui.read(|s| s.book.as_ref().unwrap().page), 1);
+}
+
+#[test]
 fn fonts_are_what_was_asked_for_or_alike() {
     let mut ui = start("daylight", |_, _| {});
     let (font, installed) = ui.cx.update(|cx| {

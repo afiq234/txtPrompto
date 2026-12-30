@@ -366,6 +366,39 @@ fn going_past_either_end_stays_in_the_book() {
 }
 
 #[test]
+fn two_pages_turn_together_while_there_is_room() {
+    let mut s = with_book(&[A, B, A, B, A]);
+    let go = |s: &mut State, cmd| {
+        update(s, Action::Cmd(cmd));
+        s.book.as_ref().unwrap().page
+    };
+    let fx = update(&mut s, Action::Cmd(Cmd::TwoPages));
+    assert!(fx.iter().any(|e| matches!(e, Effect::SaveSettings)) && Cmd::TwoPages.checked(&s));
+    assert_eq!(s.notice, None);
+    let there: Vec<_> = [Cmd::NextPage; 3].map(|c| go(&mut s, c)).into();
+    assert_eq!(there, [2, 4, 4]);
+    assert!(!Cmd::NextPage.enabled(&s));
+    update(&mut s, Action::PageSeen(3));
+    assert_eq!(go(&mut s, Cmd::PrevPage), 0, "from the right page to the pair before");
+    update(&mut s, Action::PageSeen(1));
+    assert!(!Cmd::PrevPage.enabled(&s), "the first pair has none before it");
+
+    // One page is all that fits, so it turns one at a time, and says why.
+    update(&mut s, Action::RoomForTwo(false));
+    assert_eq!(go(&mut s, Cmd::NextPage), 2);
+    update(&mut s, Action::Cmd(Cmd::TwoPages));
+    assert_eq!(s.notice, None);
+    update(&mut s, Action::Cmd(Cmd::TwoPages));
+    assert!(s.notice.as_ref().unwrap().contains("more room"));
+
+    // Clean text is one page at a time too.
+    update(&mut s, Action::RoomForTwo(true));
+    update(&mut s, Action::Cmd(Cmd::ToggleText));
+    assert_eq!(go(&mut s, Cmd::NextPage), 3);
+    assert!(!Cmd::TwoPages.enabled(&s));
+}
+
+#[test]
 fn unfence_only_removes_a_fence_around_everything() {
     use txtpromto::runtime::unfence;
     assert_eq!(unfence("```markdown\n# Hi\n```"), "# Hi");
