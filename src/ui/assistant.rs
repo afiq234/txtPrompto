@@ -181,7 +181,7 @@ impl Assistant {
     fn welcome(&self, s: &State, cx: &App) -> impl IntoElement {
         let place = div().size_full().flex().items_center().justify_center();
         if s.book.is_none() {
-            return place.child(EmptyState::new("", "Open something to read, and ask about it here."));
+            return place.p_4().child(EmptyState::new("", "Open something to read, and ask about it here."));
         }
         let assists = s.tables.assists.row.iter().filter(|a| a.on.contains(&Place::Page));
         // One centred column: the words and the buttons share both edges.
@@ -268,7 +268,7 @@ impl Assistant {
                         .gap_1()
                         .text_size(p.small())
                         .text_color(p.muted)
-                        .child(m.note.clone())
+                        .child(div().min_w_0().child(m.note.clone()))
                         .child(icon_button(("copy-answer", i), "copy", "Copy answer").on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                         })),
