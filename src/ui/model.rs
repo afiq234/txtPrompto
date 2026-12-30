@@ -3,7 +3,10 @@
 //! Views hold an `Entity<AppModel>`, read its state and dispatch actions.
 //! They do not know about each other.
 
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant, UNIX_EPOCH},
+};
 
 use gpui_kit::*;
 
@@ -33,6 +36,8 @@ pub enum ModelEvent {
     Host(HostRequest),
     /// A page picture is ready, for the book with this key.
     Shot(String, Shot, Picture),
+    /// The front of a book, asked for with [`AppModel::want_covers`].
+    Cover(PathBuf, Picture),
 }
 
 impl EventEmitter<ModelEvent> for AppModel {}
@@ -83,11 +88,18 @@ impl AppModel {
         while let Ok((key, shot, picture)) = self.runtime.shots.try_recv() {
             cx.emit(ModelEvent::Shot(key, shot, picture));
         }
+        while let Ok((path, picture)) = self.runtime.covers.try_recv() {
+            cx.emit(ModelEvent::Cover(path, picture));
+        }
     }
 
     /// The page pictures the reader needs now, most urgent first.
     pub fn want(&self, shots: Vec<Shot>) {
         self.runtime.engine.send(ToEngine::Want(shots));
+    }
+
+    pub fn want_covers(&self, books: Vec<PathBuf>) {
+        self.runtime.engine.send(ToEngine::Covers(books));
     }
 
     /// Ask every provider whether it is ready, unless that was just done.

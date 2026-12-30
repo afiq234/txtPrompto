@@ -807,7 +807,7 @@ fn found(chars: &[char], query: &str) -> Vec<Range<usize>> {
 }
 
 /// GPUI wants blue first.
-fn render_image(p: &Picture) -> Option<Arc<RenderImage>> {
+pub fn render_image(p: &Picture) -> Option<Arc<RenderImage>> {
     let mut bytes = p.rgba.clone();
     for pixel in bytes.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
