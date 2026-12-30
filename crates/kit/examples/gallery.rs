@@ -7,7 +7,7 @@ use promto_kit::{
     Swatch, Toast, card, chip, choice, icon, icon_button, modal, primary, quote,
 };
 
-actions!(gallery, [Butterflies, Spinner, Still, OpenDialog]);
+actions!(gallery, [Fox, Spinner, Still, OpenDialog]);
 
 fn palette(dark: bool, accent: Hsla) -> Palette {
     let grey = |light: f32| hsla(0.0, 0.0, light, 1.0);
@@ -62,7 +62,7 @@ impl Gallery {
                     BarMenu {
                         title: "Loader".into(),
                         items: vec![
-                            item("Butterflies", Box::new(Butterflies), now == Some(Motion::Butterflies)),
+                            item("Fox", Box::new(Fox), now == Some(Motion::Fox)),
                             item("Spinner", Box::new(Spinner), now == Some(Motion::Spinner)),
                             BarItem::Separator,
                             item("Still", Box::new(Still), now == Some(Motion::Still)),
@@ -81,7 +81,7 @@ impl Gallery {
             focus,
             menus,
             slider,
-            motion: Motion::Butterflies,
+            motion: Motion::Fox,
             dark: false,
             accent: 0,
             row: 0,
@@ -155,7 +155,7 @@ impl Render for Gallery {
         let close = move |_: &mut Window, cx: &mut App| this.update(cx, |this, cx| this.set(cx, |t| t.dialog = false));
         div()
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &Butterflies, _, cx| this.set(cx, |t| t.motion = Motion::Butterflies)))
+            .on_action(cx.listener(|this, _: &Fox, _, cx| this.set(cx, |t| t.motion = Motion::Fox)))
             .on_action(cx.listener(|this, _: &Spinner, _, cx| this.set(cx, |t| t.motion = Motion::Spinner)))
             .on_action(cx.listener(|this, _: &Still, _, cx| this.set(cx, |t| t.motion = Motion::Still)))
             .on_action(cx.listener(|this, _: &OpenDialog, _, cx| this.set(cx, |t| t.dialog = true)))

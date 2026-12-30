@@ -64,11 +64,16 @@ sh < "$dist/install.sh"
 check "the program is in place" test -x "$app/txtpromto"
 check "it is in the apps list" grep -q "^Exec=\"$app/txtpromto\" %f" "$HOME/.local/share/applications/txtpromto.desktop"
 check "it is on the desktop" test -f "$HOME/Desktop/txtpromto.desktop"
+icon() { sed -n 's/^Icon=//p' "$1/txtpromto.desktop"; }
+menu="$HOME/.local/share/applications"
+first_icon="$(icon "$menu")"
+check "its icon is there" test -f "$first_icon"
 
 # The same program, called 9.0.0, with something to know it by.
 mkdir -p "$work/next/dist"
 tar -xzf "$dist/txtPromto-linux-x86_64.tar.gz" -C "$work/next"
 echo 9.0.0 > "$work/next/txtpromto/pdfium-LICENSE"
+cp "$work/next/txtpromto/icon-512.png" "$work/next/txtpromto/icon-256.png"
 tar -czf "$work/next/dist/txtPromto-linux-x86_64.tar.gz" -C "$work/next" txtpromto
 release 9.0.0 "$work/next/dist"
 rm "$HOME/Desktop/txtpromto.desktop"
@@ -84,6 +89,9 @@ import -window root "$shots/update-ready.png"
 xdotool windowfocus --sync "$(window | head -1)"
 xdotool key ctrl+q
 check "closing the app installs it" updated
+check "a changed icon gets a new name" test "$(icon "$menu")" != "$first_icon"
+check "and is there" test -f "$(icon "$menu")"
+check "the old icon is gone" no test -e "$first_icon"
 check "and does not open it again" no pgrep -f "$app/txtpromto"
 check "a removed desktop icon stays removed" no test -e "$HOME/Desktop/txtpromto.desktop"
 
@@ -124,11 +132,17 @@ check "closing the app installs that too" updated
 echo old > "$app/pdfium-LICENSE"
 sh -s -- --development < "$dist/install.sh"
 check "the installer can fetch it" updated
+sh "$dist/install.sh" --uninstall
+tar -xzf "$dist/txtPromto-linux-x86_64.tar.gz" -C "$work"
+"$work/txtpromto/install.sh"
+"$work/next/txtpromto/install.sh" --update
+check "a desktop icon that was kept follows a change" test -f "$(icon "$HOME/Desktop")"
 export TXTPROMTO_RELEASES=http://127.0.0.1:1
 pkill -f "$app/txtpromto" || true
 
 sh "$dist/install.sh" --uninstall
 check "uninstalling leaves no program behind" no test -e "$app"
+check "nor an icon" no ls "$HOME"/.local/share/icons/hicolor/256x256/apps/txtpromto*
 check "nor an entry" no test -e "$HOME/.local/share/applications/txtpromto.desktop"
 
 # The package, where there is a way to install it without a question.

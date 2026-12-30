@@ -190,7 +190,7 @@ Open them from the home screen, from File › Settings, or with Ctrl+, while rea
 - **Reading:** font, size, spacing and colour of the book's text. **Background
   colour** changes only what lies behind the book. **Keep the book's own
   colours** shows pages as they were made, whatever the theme.
-- **General:** the loading animation (book and butterflies, a spinner, or none),
+- **General:** the loading animation (a running fox, a spinner, or none),
   opening the last book, and the language to translate into.
 
 The font is Arial unless you choose another. Arial may not be shipped with other

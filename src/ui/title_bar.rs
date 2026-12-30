@@ -1,6 +1,8 @@
 //! The top of the window: menus on the left, the way to every command in the
 //! middle, and how things look on the right.
 
+use std::sync::{Arc, LazyLock};
+
 use gpui_kit::{
     component::{Selectable, TitleBar as WindowBar, WindowExt, button::ButtonVariants, popover::Popover},
     prelude::*,
@@ -21,6 +23,11 @@ use crate::{
 
 /// Below this there is no room for the box in the middle.
 const ROOM_FOR_TITLE: Pixels = px(860.0);
+
+/// The fox from the app icon, without its tile, which is too fine to make out here.
+static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../../assets/icon/fox-64.png").to_vec()))
+});
 
 pub struct TitleBar {
     model: Entity<AppModel>,
@@ -109,7 +116,7 @@ impl Render for TitleBar {
                         .flex_none()
                         .items_center()
                         .gap_1()
-                        .child(icon("book-open-text").text_color(p.accent).size(px(16.0)))
+                        .child(img(ImageSource::Image(LOGO.clone())).size(px(20.0)).flex_none())
                         .child(self.menu_bar.clone()),
                 )
                 .child(

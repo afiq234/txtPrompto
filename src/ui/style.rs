@@ -91,7 +91,7 @@ pub fn icon_name(name: &str) -> &str {
 
 pub fn motion(loading: Loading) -> Motion {
     match loading {
-        Loading::Butterflies => Motion::Butterflies,
+        Loading::Fox => Motion::Fox,
         Loading::Spinner => Motion::Spinner,
         Loading::Still => Motion::Still,
     }
