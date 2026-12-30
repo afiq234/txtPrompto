@@ -116,6 +116,8 @@ on your machine.
   if there isn't one.
 - **Shows two pages at once:** side by side like an open book, for PDFs and scans, where
   the window has room (Ctrl+2).
+- **Turns pages like paper:** a page folds over when you go to another one. Switch it off
+  in **Settings › General**.
 - **Draws a roadmap:** what to learn first in a book, and where it leads.
 - **Edits PDFs:** change, add and mark text, in a copy. Your file is never changed.
 - **Remembers:** each book keeps its conversations with the assistant.
@@ -137,6 +139,10 @@ the menu under the question box.
 | Claude API | Web API | Set `ANTHROPIC_API_KEY`, or run `ant auth login` |
 | OpenAI API | Web API | Set `OPENAI_API_KEY` |
 | xAI API | Web API | Set `XAI_API_KEY` |
+
+The menu lists each provider's models, with how hard the chosen one should think beside
+them. Star the ones you use most, type to search every provider, or press Ctrl+1 to
+Ctrl+9 for a model in the list.
 
 Keys can also be in `~/.config/txtpromto/keys.env` (`%APPDATA%\txtpromto\keys.env` on
 Windows), with lines like `OPENAI_API_KEY=...`. Make that file readable only by you.

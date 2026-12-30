@@ -94,7 +94,8 @@ impl Reader {
         let at = window.mouse_position();
         let s = &self.model.read(cx).state;
         let edit = &s.book.as_ref()?.edit;
-        let free = s.dialog.is_none() && edit.form.is_none() && !edit.placing;
+        // A turning page is shown as it is; the glass comes back after it.
+        let free = self.turn.is_none() && s.dialog.is_none() && edit.form.is_none() && !edit.placing;
         (self.lens_is_on() && free && self.view.contains(&at)).then_some(at)
     }
 

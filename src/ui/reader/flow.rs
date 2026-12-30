@@ -38,6 +38,16 @@ pub struct FlowLayout {
 }
 
 impl FlowLayout {
+    /// Draw what is near `view`.
+    pub fn paint(&self, origin: Point<Pixels>, view: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        for l in &self.blocks {
+            let at = origin + l.at;
+            if Bounds::new(at, l.block.size()).dilate(px(20.0)).intersects(&view) {
+                l.block.paint(at, window, cx);
+            }
+        }
+    }
+
     pub fn new(page: Arc<FlowPage>, look: Look, window: &Window, cx: &App) -> Self {
         let size = look.size;
         let mono = cx.theme().mono_font_family.clone();

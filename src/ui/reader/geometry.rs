@@ -23,6 +23,8 @@ pub struct Stack {
     pub height: f32,
     /// Pages side by side: one or two.
     pub across: usize,
+    /// From the middle to the outer edge of the widest pages.
+    pub half: f32,
     sizes: Vec<[f32; 2]>,
     /// The same for both pages of a pair.
     tops: Vec<f32>,
@@ -51,7 +53,15 @@ impl Stack {
             tops.extend(row.iter().map(|_| y));
             y += largest(row)[1] * scale + GAP;
         }
-        Self { scale, width: (widest * scale + around).max(view[0]), height: y, across, sizes: sizes.to_vec(), tops }
+        Self {
+            scale,
+            width: (widest * scale + around).max(view[0]),
+            height: y,
+            across,
+            half: (widest * scale + around) / 2.0 - MARGIN,
+            sizes: sizes.to_vec(),
+            tops,
+        }
     }
 
     pub fn top(&self, page: usize) -> f32 {
@@ -75,7 +85,7 @@ impl Stack {
         self.first_of_row(self.tops.partition_point(|t| *t <= y).saturating_sub(1))
     }
 
-    fn first_of_row(&self, page: usize) -> usize {
+    pub fn first_of_row(&self, page: usize) -> usize {
         page - page % self.across
     }
 

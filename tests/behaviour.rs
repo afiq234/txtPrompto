@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use txtpromto::{
     action::{Action, Cmd, Effect, HostRequest, Preference, Scope},
-    ai::AiEvent,
+    ai::{AiEvent, Model, Status},
     color::Rgb,
     command,
     data::{Tables, Transport},
@@ -844,4 +844,38 @@ fn an_update_closes_the_app_and_comes_back_to_the_book() {
     assert!(matches!(fx.last(), Some(Effect::Host(HostRequest::Quit))));
     assert!(s.upgrade.restart);
     assert_eq!(s.settings.reopen, Some("/x/tides.pdf".into()));
+}
+
+#[test]
+fn a_model_and_its_reasoning_go_with_the_question() {
+    let mut s = state();
+    let ask = |s: &mut State| {
+        s.chat = Default::default();
+        update(s, Action::Draft("Why?".into()));
+        let request = the_ask(update(s, Action::Ask)).1;
+        (request.provider.id, request.model, request.effort)
+    };
+    let is = |p: &str, m: &str, e: &str| (p.to_owned(), m.to_owned(), e.to_owned());
+    assert_eq!(ask(&mut s), is("claude", "", "medium"), "before anything is known or chosen");
+
+    update(&mut s, Action::PickModel("claude".into(), "opus".into()));
+    update(&mut s, Action::SetEffort("max".into()));
+    assert_eq!(ask(&mut s), is("claude", "opus", "max"));
+    assert_eq!(s.chat.messages[1].note, "Claude · Opus");
+
+    // What the provider says it can do goes before what was chosen.
+    let models = vec![Model { id: "opus".into(), name: "Claude Opus 5.5".into(), ..Model::default() }];
+    update(&mut s, Action::ProviderStatus("claude".into(), Status { ready: true, models, ..Status::default() }));
+    assert_eq!(ask(&mut s), is("claude", "opus", ""));
+    assert_eq!(s.chat.messages[1].note, "Claude · Opus 5.5");
+
+    update(&mut s, Action::PickModel("ollama".into(), "qwen3-vl".into()));
+    assert_eq!(ask(&mut s), is("ollama", "qwen3-vl", ""), "each provider has its own level");
+}
+
+#[test]
+fn old_settings_still_open() {
+    let old = r#"{"provider": "claude", "models": {"claude": "opus"}}"#;
+    let set: Settings = serde_json::from_str(old).unwrap();
+    assert!(set.models["claude"] == "opus" && set.efforts.is_empty() && set.favorites.is_empty());
 }
