@@ -57,6 +57,7 @@ pub enum Cmd {
     CheckUpdates,
     /// Close, put the downloaded version in place, and open again.
     InstallUpdate,
+    WhatsNew,
     About,
     Escape,
 
