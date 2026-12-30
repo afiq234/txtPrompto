@@ -230,6 +230,7 @@ impl Runtime {
             }
             Effect::SaveSettings => save_settings(&state.settings),
             Effect::SaveMemory => save_memory(state),
+            Effect::PlayReadingChime => play_reading_chime(),
             Effect::ReadBacklight => {
                 let bus = self.bus.clone();
                 std::thread::spawn(move || bus.send(Action::BacklightWas(light::backlight())));
@@ -293,6 +294,37 @@ impl Runtime {
         });
     }
 }
+
+#[cfg(windows)]
+fn play_reading_chime() {
+    use windows::{
+        Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT, SND_SYSTEM},
+        core::w,
+    };
+
+    // SAFETY: the event name is a static, null-terminated string. Windows
+    // owns playback and uses the user's configured system sound and volume.
+    unsafe {
+        let _ = PlaySoundW(w!("Notification.Default"), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT | SND_SYSTEM);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn play_reading_chime() {
+    use std::process::{Command, Stdio};
+
+    std::thread::spawn(|| {
+        let _ = Command::new("canberra-gtk-play")
+            .args(["--id=complete", "--description=Reading session complete"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    });
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn play_reading_chime() {}
 
 /// Models sometimes wrap a whole transcription in a code fence.
 pub fn unfence(text: &str) -> &str {

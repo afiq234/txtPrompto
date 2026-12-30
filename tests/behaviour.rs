@@ -31,6 +31,19 @@ fn state() -> State {
     State::new(Tables::builtin(), Settings::default())
 }
 
+#[test]
+fn timer_finish_respects_the_saved_sound_choice() {
+    let old_settings: Settings = serde_json::from_str("{}").unwrap();
+    let mut s = State::new(Tables::builtin(), old_settings);
+    assert!(matches!(update(&mut s, Action::ReadingTimerFinished).as_slice(), [Effect::PlayReadingChime]));
+    assert!(matches!(update(&mut s, Action::SetReadingTimerSound(false)).as_slice(), [Effect::SaveSettings]));
+    assert!(update(&mut s, Action::ReadingTimerFinished).is_empty());
+    let saved: Settings = serde_json::from_str(&serde_json::to_string(&s.settings).unwrap()).unwrap();
+    assert!(!saved.reading_timer_sound);
+    update(&mut s, Action::SetReadingTimerSound(true));
+    assert!(matches!(update(&mut s, Action::ReadingTimerFinished).as_slice(), [Effect::PlayReadingChime]));
+}
+
 fn with_book(pages: &[&str]) -> State {
     let mut s = state();
     let book = Book {

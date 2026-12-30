@@ -11,6 +11,7 @@ use super::{
     model::{AppModel, ModelEvent, act},
     panes::Panes,
     reader::Reader,
+    reading_timer::ReadingTimer,
     settings::SettingsView,
     sidebar::Sidebar,
     style,
@@ -21,7 +22,7 @@ use crate::{
     action::{Action, Cmd, HostRequest},
     color::Rgb,
     data::AMBER,
-    state::Dialog,
+    state::{Dialog, Loading},
 };
 
 /// Below this width two panels leave no room for the page.
@@ -34,6 +35,7 @@ pub struct Shell {
     focus: FocusHandle,
     title_bar: Entity<TitleBar>,
     toolbar: Entity<Toolbar>,
+    timer: Entity<ReadingTimer>,
     sidebar: Entity<Sidebar>,
     pub reader: Entity<Reader>,
     /// The reader, and the roadmap beside it.
@@ -56,7 +58,9 @@ impl Shell {
         focus.focus(window, cx);
         let reader = cx.new(|cx| Reader::new(model.clone(), focus.clone(), cx));
         let panes = cx.new(|cx| Panes::new(model.clone(), reader.clone(), window, cx));
+        let timer = cx.new(|cx| ReadingTimer::new(model.clone(), window, cx));
         let subscriptions = vec![
+            cx.observe(&timer, |_, _, cx| cx.notify()),
             cx.observe_in(&model, window, Self::follow),
             cx.subscribe_in(&model, window, |this, _, event: &ModelEvent, window, cx| {
                 if let ModelEvent::Host(request) = event {
@@ -69,7 +73,8 @@ impl Shell {
         ];
         let this = Self {
             title_bar: cx.new(|cx| TitleBar::new(model.clone(), window, cx)),
-            toolbar: cx.new(|cx| Toolbar::new(model.clone(), window, cx)),
+            toolbar: cx.new(|cx| Toolbar::new(model.clone(), timer.clone(), window, cx)),
+            timer,
             sidebar: cx.new(|cx| Sidebar::new(model.clone(), window, cx)),
             assistant: cx.new(|cx| Assistant::new(model.clone(), window, cx)),
             home: cx.new(|cx| Home::new(model.clone(), cx)),
@@ -146,8 +151,14 @@ impl Shell {
         }
     }
 
-    fn invoke(&mut self, Invoke(run): &Invoke, _: &mut Window, cx: &mut Context<Self>) {
+    fn invoke(&mut self, Invoke(run): &Invoke, window: &mut Window, cx: &mut Context<Self>) {
         let Some(action) = run.clone().action() else { return };
+        if self.timer.read(cx).is_open() {
+            if matches!(action, Action::Cmd(Cmd::Escape)) {
+                self.timer.update(cx, |timer, cx| timer.close(window, cx));
+            }
+            return;
+        }
         // Whatever was chosen from the palette, the palette is done.
         if self.model.read(cx).state.dialog == Some(Dialog::CommandPalette)
             && !matches!(action, Action::Cmd(Cmd::Escape))
@@ -210,9 +221,11 @@ impl Shell {
                     .child(split::edge(SIDEBAR, split::Side::Right, cx)),
             )
         })
-        .child(div().flex_1().min_w_0().h_full().map(|el| {
-            if open { el.child(self.panes.clone()) } else { el.child(self.home.clone()) }
-        }))
+        .child(
+            div().relative().flex_1().min_w_0().h_full()
+                .map(|el| if open { el.child(self.panes.clone()) } else { el.child(self.home.clone()) })
+                .children(ReadingTimer::floating(&self.timer, s.settings.loading != Loading::Still, !open, cx)),
+        )
         .when(s.settings.assistant_open && !s.focus, |el| {
             el.child(
                 div()
@@ -306,6 +319,7 @@ impl Render for Shell {
             )
             .children(self.dialog(window, cx))
             .children(notice)
+            .child(self.timer.clone())
             .when(amber > 0.0, |el| el.child(veil(style::hsla(AMBER).opacity(amber))))
             .when(dim > 0.0, |el| el.child(veil(style::hsla(Rgb(0, 0, 0)).opacity(dim))))
     }
