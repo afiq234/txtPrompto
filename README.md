@@ -110,6 +110,8 @@ on your machine.
 - **Is easy on the eyes:** four themes, from Daylight to Midnight, recolour the
   page too, PDFs included. The look can follow a light sensor, or the time of day
   if there isn't one.
+- **Shows two pages at once:** side by side like an open book, for PDFs and scans, where
+  the window has room (Ctrl+2).
 - **Draws a roadmap:** what to learn first in a book, and where it leads.
 - **Edits PDFs:** change, add and mark text, in a copy. Your file is never changed.
 - **Remembers:** each book keeps its conversations with the assistant.
@@ -209,6 +211,7 @@ Every command is also in the menus and in the command palette (Ctrl+Shift+P).
 | Ctrl+F | Search the book |
 | Ctrl+J | Show or hide the assistant |
 | Ctrl+T | Switch between the original page and clean text |
+| Ctrl+2 | Show one page or two side by side |
 | Ctrl+M | Open the roadmap |
 | Ctrl+Shift+E | Edit a PDF |
 | Ctrl+Shift+P | Every command |

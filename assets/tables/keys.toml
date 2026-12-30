@@ -21,6 +21,7 @@
 "ctrl+-" = "zoom-out"
 "ctrl+0" = "fit-width"
 "ctrl+9" = "fit-page"
+"ctrl+2" = "two-pages"
 "ctrl+shift+e" = "toggle-edit"
 "ctrl+shift+t" = "add-text"
 "ctrl+shift+h" = "highlight"

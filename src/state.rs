@@ -209,6 +209,8 @@ pub struct OpenBook {
     pub zoom: Zoom,
     /// Points per page unit on screen, as last drawn.
     pub scale: f32,
+    /// The view is wide enough for two pages, as last drawn.
+    pub room_for_two: bool,
     pub face: Face,
     pub selection: Option<Selection>,
     pub transcripts: BTreeMap<usize, Transcript>,
@@ -457,6 +459,8 @@ pub struct Settings {
     pub dim: f32,
     pub warmth: f32,
     pub font_size: f32,
+    /// Show drawn pages in pairs, where there is room.
+    pub two_pages: bool,
     pub language: String,
     pub assistant_open: bool,
     pub sidebar_open: bool,
@@ -491,6 +495,7 @@ impl Default for Settings {
             dim: 0.0,
             warmth: 0.0,
             font_size: 18.0,
+            two_pages: false,
             language: "English".into(),
             assistant_open: true,
             sidebar_open: false,
@@ -553,6 +558,23 @@ impl State {
             next_job: 1,
             now: 0,
         }
+    }
+
+    /// How many pages one step forward or back passes over.
+    fn step(&self) -> usize {
+        let two = self.book.as_ref().is_some_and(|b| b.room_for_two && !b.is_flowing());
+        if two && self.settings.two_pages { 2 } else { 1 }
+    }
+
+    /// The page after this one, or after this pair. `None` at the end.
+    pub fn next_page(&self) -> Option<usize> {
+        let (b, step) = (self.book.as_ref()?, self.step());
+        Some((b.page / step + 1) * step).filter(|p| *p < b.info.len())
+    }
+
+    pub fn prev_page(&self) -> Option<usize> {
+        let (b, step) = (self.book.as_ref()?, self.step());
+        Some((b.page / step).checked_sub(1)? * step)
     }
 
     pub fn provider(&self) -> &crate::data::Provider {

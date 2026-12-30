@@ -23,7 +23,7 @@ use promto_kit::{Loader, chip_on, icon, icon_button};
 use self::{
     editing::EditForm,
     flow::{FlowLayout, Look},
-    geometry::{GAP, MARGIN, Stack, nearest, word_at},
+    geometry::{GAP, MARGIN, Stack, nearest, room_for_two, word_at},
 };
 use super::{
     model::{AppModel, ModelEvent, act, on_click},
@@ -63,8 +63,8 @@ pub struct Reader {
     /// The page on screen has had no picture since then.
     waiting: Option<Instant>,
     stack: Option<Stack>,
-    /// Page at the top of the window and how far down it, to hold the place
-    /// when the zoom or window changes.
+    /// The page being read and how far down it the window starts, to hold the
+    /// place when the zoom or window changes.
     anchor: (usize, f32),
 
     flow: Option<FlowLayout>,
@@ -205,6 +205,14 @@ impl Reader {
             _ => {}
         }
         window.focus(&self.focus, cx);
+        // Of two pages, the one touched is the one being read.
+        if self.stack.as_ref().is_some_and(|s| s.across > 1)
+            && !self.is_flowing(cx)
+            && let Some((page, _)) = self.point_at(e.position)
+            && self.model.read(cx).state.book.as_ref().is_some_and(|b| b.page != page)
+        {
+            act(&self.model, Action::PageSeen(page), cx);
+        }
         if e.click_count == 2 {
             self.press = None;
             let Some((page, at)) = self.spot_at(e.position, false, cx) else { return };
@@ -273,12 +281,19 @@ impl Reader {
 
     /// Size the pages for a window this big, and scroll to where we should be.
     fn arrange_pages(&mut self, view: Size<Pixels>, cx: &mut Context<Self>) -> Option<Size<Pixels>> {
-        let b = self.model.read(cx).state.book.as_ref()?;
-        let stack = Stack::new(&b.info.sizes, b.page, b.zoom, [f32::from(view.width), f32::from(view.height)]);
-        let seen = b.scale;
+        let s = &self.model.read(cx).state;
+        let b = s.book.as_ref()?;
+        let room = room_for_two(f32::from(view.width));
+        let across = if s.settings.two_pages && room && b.info.sizes.len() > 1 { 2 } else { 1 };
+        let stack = Stack::new(&b.info.sizes, b.page, b.zoom, [f32::from(view.width), f32::from(view.height)], across);
+        let (seen, had_room) = (b.scale, b.room_for_two);
         let to = if let Some(page) = self.jump.take() {
             Some(stack.top(page.min(b.info.sizes.len() - 1)) - GAP)
-        } else if self.stack.as_ref().is_some_and(|old| (old.scale - stack.scale).abs() > 0.0005) {
+        } else if self
+            .stack
+            .as_ref()
+            .is_some_and(|old| (old.scale - stack.scale).abs() > 0.0005 || old.across != stack.across)
+        {
             Some(stack.from_anchor(self.anchor))
         } else {
             None
@@ -290,6 +305,9 @@ impl Reader {
         }
         if (stack.scale - seen).abs() > 0.0005 {
             self.later(Action::ScaleSeen(stack.scale), cx);
+        }
+        if room != had_room {
+            self.later(Action::RoomForTwo(room), cx);
         }
         let content = size(px(stack.width), px(stack.height));
         self.stack = Some(stack);
@@ -308,7 +326,8 @@ impl Reader {
         let top = f32::from(self.view.top() - bounds.top()).max(0.0);
         let bottom = top + f32::from(self.view.size.height);
         let (first, last) = stack.showing(top, bottom);
-        self.anchor = stack.anchor(top);
+        let current = stack.reading(b.page, top, bottom);
+        self.anchor = stack.anchor(current, top);
 
         let pixels = window.scale_factor();
         let tint = Tint { paper: t.paper, ink: t.ink };
@@ -363,8 +382,9 @@ impl Reader {
         let mut want: Vec<Shot> = near.clone().map(shot).collect();
         want.sort_by_key(|z| (z.page < first || z.page > last, z.page < first, z.page));
         let missing = (first..=last).any(|p| !self.pictures.contains_key(&p));
-        let current = stack.reading(b.page, top, bottom);
-        let page_seen = (current != b.page).then_some(current);
+        // On the way to another page, what is on screen is not the page wanted.
+        let settled = self.jump.is_none() && b.jump.is_none();
+        let page_seen = (settled && current != b.page).then_some(current);
 
         let far: Vec<usize> = self.pictures.keys().copied().filter(|p| !near.contains(p)).collect();
         self.dropped.extend(far.iter().filter_map(|p| self.pictures.remove(p)).map(|(_, i)| i));
