@@ -68,6 +68,8 @@ icon() { sed -n 's/^Icon=//p' "$1/txtpromto.desktop"; }
 menu="$HOME/.local/share/applications"
 first_icon="$(icon "$menu")"
 check "its icon is there" test -f "$first_icon"
+# Looked up on every try, as the entry is written after the program.
+new_icon() { [ "$(icon "$menu")" != "$first_icon" ] && [ -f "$(icon "$menu")" ]; }
 
 # The same program, called 9.0.0, with something to know it by.
 mkdir -p "$work/next/dist"
@@ -89,8 +91,7 @@ import -window root "$shots/update-ready.png"
 xdotool windowfocus --sync "$(window | head -1)"
 xdotool key ctrl+q
 check "closing the app installs it" updated
-check "a changed icon gets a new name" test "$(icon "$menu")" != "$first_icon"
-check "and is there" test -f "$(icon "$menu")"
+check "a changed icon gets a new name" new_icon
 check "the old icon is gone" no test -e "$first_icon"
 check "and does not open it again" no pgrep -f "$app/txtpromto"
 check "a removed desktop icon stays removed" no test -e "$HOME/Desktop/txtpromto.desktop"
