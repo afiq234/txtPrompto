@@ -44,11 +44,12 @@ pub enum Tab {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Loading {
-    /// A book with butterflies rising out of it.
+    /// A golden fox running round. Settings from before it say "butterflies".
     #[default]
-    Butterflies,
+    #[serde(alias = "butterflies")]
+    Fox,
     Spinner,
-    /// The same book, holding still.
+    /// The same fox, holding still.
     Still,
 }
 
@@ -489,7 +490,7 @@ impl Default for Settings {
             auto_update: true,
             development_builds: crate::upgrade::DEVELOPMENT,
             last_version: String::new(),
-            loading: Loading::Butterflies,
+            loading: Loading::Fox,
             backlight: false,
             dim: 0.0,
             warmth: 0.0,

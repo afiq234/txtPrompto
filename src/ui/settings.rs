@@ -284,12 +284,12 @@ impl SettingsView {
         .default_value(Settings::default().language);
         let loading = self
             .choice(
-                [("butterflies", "Book and butterflies"), ("spinner", "Simple spinner"), ("still", "No movement")]
+                [("fox", "Running fox"), ("spinner", "Simple spinner"), ("still", "No movement")]
                     .map(|(a, b)| (a.to_owned(), b.to_owned()))
                     .into(),
                 |s| {
                     match s.settings.loading {
-                        Loading::Butterflies => "butterflies",
+                        Loading::Fox => "fox",
                         Loading::Spinner => "spinner",
                         Loading::Still => "still",
                     }
@@ -299,11 +299,11 @@ impl SettingsView {
                     Some(Action::Prefer(Preference::Loading(match id.as_str() {
                         "spinner" => Loading::Spinner,
                         "still" => Loading::Still,
-                        _ => Loading::Butterflies,
+                        _ => Loading::Fox,
                     })))
                 },
             )
-            .default_value("butterflies");
+            .default_value("fox");
         let preview = self.model.clone();
         let upgrade = self.model.clone();
         let (folder, reset) = (self.model.clone(), self.model.clone());
@@ -368,7 +368,7 @@ impl SettingsView {
                 .item(
                     SettingItem::new("Loading animation", loading)
                         .description("Shown while a book opens, a page is drawn, or an answer is on its way.")
-                        .keywords(["butterfly", "motion", "spinner"]),
+                        .keywords(["fox", "motion", "spinner"]),
                 )
                 .item(SettingItem::render(move |_, _, cx| {
                     let how = super::style::motion(preview.read(cx).state.settings.loading);

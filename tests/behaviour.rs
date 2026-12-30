@@ -16,7 +16,7 @@ use txtpromto::{
     },
     menu::{Edit, Entry, Run, menus},
     light::{Reading, Source, clock_lux},
-    state::{BookMemory, Dialog, Face, Mode, Phase, Selection, Settings, State},
+    state::{BookMemory, Dialog, Face, Loading, Mode, Phase, Selection, Settings, State},
     ui::keys::keystroke,
     update::{update, whole_text},
 };
@@ -484,6 +484,8 @@ fn settings_survive_a_round_trip_and_an_older_file() {
     let json = serde_json::to_string(&s.settings).unwrap();
     let back: Settings = serde_json::from_str(&json).unwrap();
     assert_eq!((back.accent, back.ui_font_size), (Some(Rgb(1, 2, 3)), 20.0));
+    let before_the_fox: Settings = serde_json::from_str(r#"{"loading":"butterflies","font_size":21.0}"#).unwrap();
+    assert_eq!((before_the_fox.loading, before_the_fox.font_size), (Loading::Fox, 21.0));
     let old: Settings = serde_json::from_str(r#"{"theme":"dusk","auto_light":true,"font_size":21.0}"#).unwrap();
     assert_eq!((old.font_size, old.ui_font.as_str()), (21.0, "Arial"));
 }

@@ -216,6 +216,8 @@ fn home_screen_and_loading() {
         assert!(ui.shows("Open a file") && ui.shows("The Rust Programming Language"));
         ui.shot(&format!("home-{theme}"));
 
+        // Moving pictures rest while another window is in use.
+        ui.with(|window, _| window.activate_window());
         // Nothing answers for this path, so it stays loading.
         let model = ui.model.clone();
         ui.cx.update(|cx| model.update(cx, |m, cx| {
@@ -227,7 +229,7 @@ fn home_screen_and_loading() {
         let first = ui.shot(&format!("loading-{theme}"));
         std::thread::sleep(Duration::from_millis(400));
         ui.cx.advance_clock(Duration::from_millis(400));
-        assert_ne!(first, ui.shot(&format!("loading-{theme}-later")), "the butterflies move");
+        assert_ne!(first, ui.shot(&format!("loading-{theme}-later")), "the fox moves");
 
         ui.act(Action::Prefer(Preference::Loading(Loading::Still)));
         let first = ui.shot("loading-still");
