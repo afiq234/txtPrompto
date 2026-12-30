@@ -51,6 +51,10 @@ pub enum Loading {
     Spinner,
     /// The same fox, holding still.
     Still,
+    /// The fox with an open book, turning page after page.
+    Reading,
+    /// The fox curling up to sleep, and waking again.
+    Sleeping,
 }
 
 /// What decides between the light theme and the dark one.
