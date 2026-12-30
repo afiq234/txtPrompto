@@ -1,6 +1,6 @@
 //! Right panel: the conversation, and the box you type in.
 
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use gpui_kit::{
     component::{
@@ -18,20 +18,21 @@ use promto_kit::{ActivePalette, EmptyState, Loader, Row, card, choice, icon, ico
 
 use super::{
     model::{AppModel, act, on_click},
+    picker::{self, Picker},
     style::{icon_name, motion},
 };
 use crate::{
     action::{Action, Cmd},
     command::hint,
     data::Place,
-    state::{Loading, Message, Role as Who, State, session_title},
+    state::{Message, Role as Who, State, session_title},
 };
 
 pub struct Assistant {
     model: Entity<AppModel>,
     draft: Entity<TextareaState>,
     scroll: ScrollHandle,
-    models: ScrollHandle,
+    picker: Entity<Picker>,
     models_open: bool,
     sessions: ScrollHandle,
     sessions_open: bool,
@@ -41,14 +42,19 @@ pub struct Assistant {
     said: usize,
     /// Stands in for every picture an answer asks for.
     blank: Arc<RenderImage>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl Assistant {
     pub fn new(model: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Enter sends; Shift+Enter starts a new line.
         let draft = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8).submit_on_enter(true));
+        let picker = cx.new(|cx| Picker::new(model.clone(), window, cx));
         let subscriptions = [
+            cx.subscribe(&picker, |this, _, _: &picker::Done, cx| {
+                this.models_open = false;
+                cx.notify();
+            }),
             cx.observe_in(&model, window, Self::follow),
             cx.subscribe(&draft, |this, draft, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
@@ -64,7 +70,7 @@ impl Assistant {
             model,
             draft,
             scroll: ScrollHandle::new(),
-            models: ScrollHandle::new(),
+            picker,
             models_open: false,
             sessions: ScrollHandle::new(),
             sessions_open: false,
@@ -250,7 +256,11 @@ impl Assistant {
             })
             .when(live && m.text.is_empty(), |el| {
                 el.child(
-                    div().py_4().flex().justify_center().child(asking(s.settings.loading, cx)),
+                    div().py_4().flex().justify_center().child(
+                        Loader::new("asking", "Connecting the dots")
+                            .size(px(120.0))
+                            .motion(motion(s.settings.loading)),
+                    ),
                 )
             })
             .when(!m.error.is_empty(), |el| {
@@ -319,22 +329,22 @@ impl Assistant {
     }
 
     fn model_menu(&self, s: &State, cx: &Context<Self>) -> impl IntoElement {
-        let (provider, model) = (&s.provider().name, s.model());
-        let name = if model.is_empty() { provider.clone() } else { format!("{provider} · {model}") };
-        let name: String = name.chars().take(34).collect();
-        let (this, scroll) = (self.model.clone(), self.models.clone());
+        let picker = self.picker.clone();
         Popover::new("models")
             .anchor(Anchor::BottomLeft)
+            .p_0()
             .open(self.models_open)
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+            .track_focus(&picker.read(cx).focus_handle(cx))
+            .on_open_change(cx.listener(|this, open: &bool, window, cx| {
                 this.models_open = *open;
                 if *open {
                     this.model.update(cx, |m, cx| m.probe(cx));
+                    this.picker.update(cx, |p, cx| p.reset(window, cx));
                 }
                 cx.notify();
             }))
-            .trigger(Button::new("model-button").ghost().small().compact().label(name).dropdown_caret(true))
-            .content(move |_, _, cx| model_list(&this, &scroll, cx))
+            .trigger(picker::button(s, cx))
+            .content(move |_, _, _| picker.clone())
     }
 }
 
@@ -407,53 +417,6 @@ fn ago(now: u64, then: u64) -> String {
     }
 }
 
-/// Every provider with its state, then the models of the chosen one.
-fn model_list(model: &Entity<AppModel>, scroll: &ScrollHandle, cx: &App) -> impl IntoElement + use<> {
-    let s = &model.read(cx).state;
-    let p = cx.palette();
-    let now = s.provider();
-    let providers = s.tables.providers.iter().map(|row| {
-        let note = match s.status.get(&row.id) {
-            None => "Checking",
-            Some(st) if !st.ready => "Set up",
-            Some(_) if row.local => "On this computer",
-            Some(_) => "Ready",
-        };
-        let on = row.id == now.id;
-        let id = row.id.clone();
-        Row::new(SharedString::from(format!("provider-{id}")), row.name.clone())
-            .icon(if on { "check" } else { "circle" })
-            .note(note)
-            .selected(on)
-            .on_click(on_click(model, move || Action::SetProvider(id.clone())))
-    });
-    let list = div().w(px(330.0)).flex().flex_col().children(providers).child(
-        div().my_2().h(px(1.0)).flex_none().bg(p.border),
-    );
-    let small = || div().px_2().text_size(p.small()).text_color(p.muted);
-    if let Some(st) = s.status.get(&now.id).filter(|st| !st.ready) {
-        return list.child(small().child(st.detail.clone()));
-    }
-    let chosen = s.settings.models.get(&now.id).map_or("", String::as_str);
-    let names = std::iter::once(String::new()).chain(s.models());
-    let rows = names.enumerate().map(|(i, name)| {
-        let label = if name.is_empty() { "Default".to_owned() } else { name.clone() };
-        Row::new(("model", i), label)
-            .selected(chosen == name)
-            .on_click(on_click(model, move || Action::SetModel(name.clone())))
-    });
-    list.child(small().child(format!("{} model", now.name))).child(
-        div()
-            .id("model-names")
-            .max_h(px(210.0))
-            .overflow_y_scroll()
-            .track_scroll(scroll)
-            .flex()
-            .flex_col()
-            .children(rows),
-    )
-}
-
 fn reader_says(m: &Message, cx: &App) -> impl IntoElement {
     let p = cx.palette();
     let short: String = m.quote.chars().take(280).collect();
@@ -498,31 +461,4 @@ impl Render for Assistant {
             .child(div().flex_1().min_h_0().child(body))
             .child(self.compose(s, cx))
     }
-}
-
-/// The golden fox running round, played while a model works on an answer.
-static FOX: LazyLock<Arc<Image>> =
-    LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Webp, include_bytes!("../../assets/loading/fox.webp").to_vec())));
-
-/// What shows while an answer is on its way. The plain spinner and "no
-/// movement" settings are kept: only the moving picture is the fox.
-fn asking(loading: Loading, cx: &App) -> AnyElement {
-    let label: SharedString = "Connecting the dots".into();
-    if loading != Loading::Butterflies {
-        return Loader::new("asking", label).size(px(120.0)).motion(motion(loading)).into_any_element();
-    }
-    let p = cx.palette();
-    div()
-        .id("asking")
-        .role(Role::Status)
-        .aria_label(label.clone())
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap_2()
-        // Without an id the image keeps no state, and an animation never leaves its first frame.
-        // Only the fox is drawn: the rest is clear.
-        .child(img(ImageSource::Image(FOX.clone())).h(px(120.0)).id("asking-fox"))
-        .child(div().text_size(p.small()).text_color(p.muted).child(label))
-        .into_any_element()
 }

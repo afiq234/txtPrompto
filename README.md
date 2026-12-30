@@ -110,6 +110,10 @@ on your machine.
 - **Is easy on the eyes:** four themes, from Daylight to Midnight, recolour the
   page too, PDFs included. The look can follow a light sensor, or the time of day
   if there isn't one.
+- **Shows two pages at once:** side by side like an open book, for PDFs and scans, where
+  the window has room (Ctrl+2).
+- **Turns pages like paper:** a page folds over when you go to another one. Switch it off
+  in **Settings › General**.
 - **Draws a roadmap:** what to learn first in a book, and where it leads.
 - **Edits PDFs:** change, add and mark text, in a copy. Your file is never changed.
 - **Remembers:** each book keeps its conversations with the assistant.
@@ -131,6 +135,10 @@ the menu under the question box.
 | Claude API | Web API | Set `ANTHROPIC_API_KEY`, or run `ant auth login` |
 | OpenAI API | Web API | Set `OPENAI_API_KEY` |
 | xAI API | Web API | Set `XAI_API_KEY` |
+
+The menu lists each provider's models, with how hard the chosen one should think beside
+them. Star the ones you use most, type to search every provider, or press Ctrl+1 to
+Ctrl+9 for a model in the list.
 
 Keys can also be in `~/.config/txtpromto/keys.env` (`%APPDATA%\txtpromto\keys.env` on
 Windows), with lines like `OPENAI_API_KEY=...`. Make that file readable only by you.
@@ -190,7 +198,7 @@ Open them from the home screen, from File › Settings, or with Ctrl+, while rea
 - **Reading:** font, size, spacing and colour of the book's text. **Background
   colour** changes only what lies behind the book. **Keep the book's own
   colours** shows pages as they were made, whatever the theme.
-- **General:** the loading animation (book and butterflies, a spinner, or none),
+- **General:** the loading animation (a running fox, a spinner, or none),
   opening the last book, and the language to translate into.
 
 The font is Arial unless you choose another. Arial may not be shipped with other
@@ -209,6 +217,7 @@ Every command is also in the menus and in the command palette (Ctrl+Shift+P).
 | Ctrl+F | Search the book |
 | Ctrl+J | Show or hide the assistant |
 | Ctrl+T | Switch between the original page and clean text |
+| Ctrl+2 | Show one page or two side by side |
 | Ctrl+M | Open the roadmap |
 | Ctrl+Shift+E | Edit a PDF |
 | Ctrl+Shift+P | Every command |

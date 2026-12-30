@@ -19,6 +19,7 @@ use super::{
     dialogs,
     look::{light_now, percent},
     model::{AppModel, act, on_click},
+    picker::effort_name,
     style::{Fonts, font_named, hsla, rgb},
 };
 use crate::{
@@ -284,12 +285,12 @@ impl SettingsView {
         .default_value(Settings::default().language);
         let loading = self
             .choice(
-                [("butterflies", "Golden fox"), ("reading", "Fox reading"), ("sleeping", "Fox sleeping"), ("spinner", "Simple spinner"), ("still", "No movement")]
+                [("fox", "Running fox"), ("reading", "Fox reading"), ("sleeping", "Fox sleeping"), ("spinner", "Simple spinner"), ("still", "No movement")]
                     .map(|(a, b)| (a.to_owned(), b.to_owned()))
                     .into(),
                 |s| {
                     match s.settings.loading {
-                        Loading::Butterflies => "butterflies",
+                        Loading::Fox => "fox",
                         Loading::Spinner => "spinner",
                         Loading::Still => "still",
                         Loading::Reading => "reading",
@@ -303,11 +304,11 @@ impl SettingsView {
                         "still" => Loading::Still,
                         "reading" => Loading::Reading,
                         "sleeping" => Loading::Sleeping,
-                        _ => Loading::Butterflies,
+                        _ => Loading::Fox,
                     })))
                 },
             )
-            .default_value("butterflies");
+            .default_value("fox");
         let preview = self.model.clone();
         let upgrade = self.model.clone();
         let (folder, reset) = (self.model.clone(), self.model.clone());
@@ -319,6 +320,13 @@ impl SettingsView {
                         self.switch(|s| s.restore_last, |on| Action::Prefer(Preference::RestoreLast(on)), false),
                     )
                     .description("Go on where you stopped when txtPromto starts."),
+                )
+                .item(
+                    SettingItem::new(
+                        "Turn pages like paper",
+                        self.switch(|s| s.page_flip, |on| Action::Prefer(Preference::PageFlip(on)), true),
+                    )
+                    .description("Pages fold over when you go to another one. Scrolling is not affected."),
                 )
                 .item(
                     SettingItem::new(
@@ -372,7 +380,7 @@ impl SettingsView {
                 .item(
                     SettingItem::new("Loading animation", loading)
                         .description("Shown while a book opens, a page is drawn, or an answer is on its way.")
-                        .keywords(["fox", "reading", "sleeping", "book", "butterfly", "motion", "spinner"]),
+                        .keywords(["fox", "reading", "sleeping", "book", "motion", "spinner"]),
                 )
                 .item(SettingItem::render(move |_, _, cx| {
                     let how = super::style::motion(preview.read(cx).state.settings.loading);
@@ -521,12 +529,15 @@ impl SettingsView {
             .choice(providers, |s| s.provider().id.clone(), |id| Some(Action::SetProvider(id)))
             .default_value(Settings::default().provider);
         let models = std::iter::once((String::new(), "Default".to_owned()));
-        let models = models.chain(s.models().into_iter().map(|m| (m.clone(), m))).collect();
+        let models = models.chain(s.models().into_iter().map(|m| (m.id, m.name))).collect();
         let model = self.choice(
             models,
             |s| s.settings.models.get(&s.provider().id).cloned().unwrap_or_default(),
             |id| Some(Action::SetModel(id)),
         );
+        let levels = s.current_model().map_or_else(|| s.provider().efforts.clone(), |m| m.efforts);
+        let levels: Vec<_> = levels.into_iter().map(|l| (l.clone(), effort_name(&l))).collect();
+        let effort = (!levels.is_empty()).then(|| self.choice(levels, State::effort, |id| Some(Action::SetEffort(id))));
         let state = match s.status.get(&s.provider().id) {
             None => "Checking whether it is ready.".to_owned(),
             Some(st) if !st.ready => st.detail.clone(),
@@ -537,6 +548,7 @@ impl SettingsView {
             SettingGroup::new()
                 .item(SettingItem::new("Provider", provider))
                 .item(SettingItem::new("Model", model))
+                .items(effort.map(|e| SettingItem::new("Reasoning", e)))
                 .item(SettingItem::render(move |_, _, cx| {
                     div().text_color(cx.palette().muted).child(state.clone())
                 })),

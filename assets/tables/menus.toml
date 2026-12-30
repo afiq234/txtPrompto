@@ -41,7 +41,7 @@ items = [
     "@appearance", "@themes", "-",
     "toggle-sidebar", "toggle-assistant", "widen-assistant", "focus-mode", "-",
     "toggle-text", "-",
-    "zoom-in", "zoom-out", "fit-width", "fit-page",
+    "zoom-in", "zoom-out", "fit-width", "fit-page", "two-pages",
 ]
 
 [[row]]

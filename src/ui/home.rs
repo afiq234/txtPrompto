@@ -204,7 +204,7 @@ impl Render for Home {
         if let Some(path) = &s.loading {
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let label = format!("Opening {name}");
-            return page.pt(relative(0.12)).child(Loader::new("opening", label).size(px(230.0)).motion(motion(s.settings.loading)));
+            return page.pt(relative(0.12)).child(Loader::new("opening", label).motion(motion(s.settings.loading)));
         }
         let title = div()
             .max_w_full()

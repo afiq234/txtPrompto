@@ -38,7 +38,7 @@ refresh() {
 
 uninstall() {
     rm -f "$entry" "$desktop/txtpromto.desktop" "$bin/txtpromto" \
-        "$icons/256x256/apps/txtpromto.png" "$icons/512x512/apps/txtpromto.png"
+        "$icons"/256x256/apps/txtpromto*.png "$icons"/512x512/apps/txtpromto*.png
     rm -rf "$app" "${XDG_CACHE_HOME:-$HOME/.cache}/txtpromto/updates"
     refresh
     echo "Removed txtPromto. Your settings and notes are still in $data/txtpromto"
@@ -55,20 +55,27 @@ install_from() {
     put 644 "$1/libpdfium.so" "$app/libpdfium.so"
     put 644 "$1/pdfium-LICENSE" "$app/pdfium-LICENSE"
     put 755 "$1/txtpromto" "$app/txtpromto"
-    put 644 "$1/icon-256.png" "$icons/256x256/apps/txtpromto.png"
-    put 644 "$1/icon-512.png" "$icons/512x512/apps/txtpromto.png"
-    sed "s|^Exec=.*|Exec=\"$app/txtpromto\" %f|; s|^Icon=.*|Icon=$icons/256x256/apps/txtpromto.png|" \
-        "$1/txtpromto.desktop" > "$entry"
+    # Desktops remember a picture by its name, so a changed icon needs a new one.
+    icon="txtpromto-$(cksum < "$1/icon-256.png" | cut -d ' ' -f 1).png"
+    put 644 "$1/icon-256.png" "$icons/256x256/apps/$icon"
+    put 644 "$1/icon-512.png" "$icons/512x512/apps/$icon"
+    sed "s|^Exec=.*|Exec=\"$app/txtpromto\" %f|; s|^Icon=.*|Icon=$icons/256x256/apps/$icon|" \
+        "$1/txtpromto.desktop" > "$entry.new"
+    mv -f "$entry.new" "$entry"
     # Someone's own program of that name is not ours to replace.
     if [ -L "$bin/txtpromto" ] || [ ! -e "$bin/txtpromto" ]; then
         ln -sf "$app/txtpromto" "$bin/txtpromto"
     fi
-    # An update leaves the desktop as it is: the icon may have been removed.
-    if [ "$mode" != --update ] && [ -d "$desktop" ]; then
+    # An update does not put back a desktop icon that was removed.
+    if [ -e "$desktop/txtpromto.desktop" ] || { [ "$mode" != --update ] && [ -d "$desktop" ]; }; then
         install -m 755 "$entry" "$desktop/txtpromto.desktop"
         # GNOME asks before running desktop icons unless they are marked trusted.
         gio set "$desktop/txtpromto.desktop" metadata::trusted true 2>/dev/null || true
     fi
+    # Nothing points to the icons of earlier versions any more.
+    for old in "$icons"/256x256/apps/txtpromto*.png "$icons"/512x512/apps/txtpromto*.png; do
+        [ "${old##*/}" = "$icon" ] || rm -f "$old"
+    done
     refresh
 }
 

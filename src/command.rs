@@ -43,6 +43,7 @@ impl Cmd {
         Self::ZoomOut,
         Self::FitWidth,
         Self::FitPage,
+        Self::TwoPages,
         Self::PrevPage,
         Self::NextPage,
         Self::FirstPage,
@@ -81,6 +82,7 @@ impl Cmd {
             Self::ZoomOut => "Zoom Out",
             Self::FitWidth => "Fit Width",
             Self::FitPage => "Fit Whole Page",
+            Self::TwoPages => "Two Pages",
             Self::ToggleAssistant => "Assistant Panel",
             Self::WidenAssistant => "Wide Assistant",
             Self::ToggleSidebar => "Contents and Search",
@@ -135,9 +137,11 @@ impl Cmd {
             | Self::ToggleSidebar
             | Self::Roadmap
             | Self::SelectPage => book.is_some(),
-            Self::NextPage | Self::LastPage => book.is_some_and(|b| b.page + 1 < b.info.len()),
-            Self::PrevPage | Self::FirstPage => book.is_some_and(|b| b.page > 0),
-            Self::FitWidth | Self::FitPage => book.is_some_and(|b| !b.is_flowing()),
+            Self::NextPage => s.next_page().is_some(),
+            Self::PrevPage => s.prev_page().is_some(),
+            Self::LastPage => book.is_some_and(|b| b.page + 1 < b.info.len()),
+            Self::FirstPage => book.is_some_and(|b| b.page > 0),
+            Self::FitWidth | Self::FitPage | Self::TwoPages => book.is_some_and(|b| !b.is_flowing()),
             Self::ToggleText => paged.is_some(),
             Self::TranscribePage => paged.is_some() && s.queue.job.is_none(),
             Self::TranscribeBook => {
@@ -174,6 +178,7 @@ impl Cmd {
             Self::AddText => book.is_some_and(|b| b.edit.placing),
             Self::FitWidth => book.is_some_and(|b| !b.is_flowing() && b.zoom == Zoom::Width),
             Self::FitPage => book.is_some_and(|b| !b.is_flowing() && b.zoom == Zoom::Page),
+            Self::TwoPages => book.is_some_and(|b| !b.is_flowing()) && s.settings.two_pages,
             _ => false,
         }
     }

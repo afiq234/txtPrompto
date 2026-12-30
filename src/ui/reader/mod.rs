@@ -9,10 +9,12 @@ mod bars;
 mod editing;
 pub mod flow;
 pub mod geometry;
+mod turn;
 
 use std::{
     collections::HashMap,
     ops::Range,
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -23,7 +25,8 @@ use promto_kit::{Loader, chip_on, icon, icon_button};
 use self::{
     editing::EditForm,
     flow::{FlowLayout, Look},
-    geometry::{GAP, MARGIN, Stack, nearest, word_at},
+    geometry::{GAP, MARGIN, Stack, nearest, room_for_two, word_at},
+    turn::{Still, Turn},
 };
 use super::{
     model::{AppModel, ModelEvent, act, on_click},
@@ -63,12 +66,19 @@ pub struct Reader {
     /// The page on screen has had no picture since then.
     waiting: Option<Instant>,
     stack: Option<Stack>,
-    /// Page at the top of the window and how far down it, to hold the place
-    /// when the zoom or window changes.
+    /// The page being read and how far down it the window starts, to hold the
+    /// place when the zoom or window changes.
     anchor: (usize, f32),
 
-    flow: Option<FlowLayout>,
+    flow: Option<Rc<FlowLayout>>,
     flow_page: Option<usize>,
+
+    /// What was last drawn, and of which page, to turn away from it.
+    still: Option<Still>,
+    place: Option<usize>,
+    turn: Option<Turn>,
+    /// Stop a turn part of the way, for the tests.
+    pub hold_turn: Option<f32>,
 
     /// Top left of the content on screen, as last drawn.
     origin: Point<Pixels>,
@@ -143,6 +153,10 @@ impl Reader {
             anchor: (0, 0.0),
             flow: None,
             flow_page: None,
+            still: None,
+            place: None,
+            turn: None,
+            hold_turn: None,
             origin: Point::default(),
             view: Bounds::default(),
             press: None,
@@ -155,7 +169,9 @@ impl Reader {
     }
 
     fn forget(&mut self, key: String) {
+        self.end_turn();
         self.book = key;
+        (self.still, self.place) = (None, None);
         self.scroll = ScrollHandle::new();
         self.dropped.extend(self.pictures.drain().map(|(_, (_, i))| i));
         self.asked.clear();
@@ -205,6 +221,14 @@ impl Reader {
             _ => {}
         }
         window.focus(&self.focus, cx);
+        // Of two pages, the one touched is the one being read.
+        if self.stack.as_ref().is_some_and(|s| s.across > 1)
+            && !self.is_flowing(cx)
+            && let Some((page, _)) = self.point_at(e.position)
+            && self.model.read(cx).state.book.as_ref().is_some_and(|b| b.page != page)
+        {
+            act(&self.model, Action::PageSeen(page), cx);
+        }
         if e.click_count == 2 {
             self.press = None;
             let Some((page, at)) = self.spot_at(e.position, false, cx) else { return };
@@ -271,14 +295,61 @@ impl Reader {
         cx.defer(move |cx| act(&model, action, cx));
     }
 
+    /// Leave what is on screen by turning the page.
+    fn start_turn(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.end_turn();
+        if self.model.read(cx).state.settings.page_flip {
+            self.turn = self.still.clone().map(|old| Turn::new(old, forward));
+            // It ends even if the window draws no frames meanwhile.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(turn::TIME).await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            })
+            .detach();
+        }
+    }
+
+    fn end_turn(&mut self) {
+        if let Some(turn) = self.turn.take() {
+            // Pictures only the turn still had.
+            let kept = |i: &Arc<RenderImage>| self.pictures.values().any(|(_, k)| Arc::ptr_eq(i, k));
+            let gone = turn.old.pictures.into_iter().map(|(_, i)| i).filter(|i| !kept(i));
+            self.dropped.extend(gone);
+        }
+    }
+
+    fn paint_turn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(turn), Some(new)) = (&self.turn, &self.still) else { return };
+        let progress = self.hold_turn.unwrap_or_else(|| turn.progress());
+        // A page folded in a window of another size would not fit.
+        if progress >= 1.0 || turn.old.view != new.view {
+            self.end_turn();
+        } else {
+            turn.paint(new, progress, window, cx);
+        }
+        window.request_animation_frame();
+    }
+
     /// Size the pages for a window this big, and scroll to where we should be.
     fn arrange_pages(&mut self, view: Size<Pixels>, cx: &mut Context<Self>) -> Option<Size<Pixels>> {
-        let b = self.model.read(cx).state.book.as_ref()?;
-        let stack = Stack::new(&b.info.sizes, b.page, b.zoom, [f32::from(view.width), f32::from(view.height)]);
-        let seen = b.scale;
-        let to = if let Some(page) = self.jump.take() {
-            Some(stack.top(page.min(b.info.sizes.len() - 1)) - GAP)
-        } else if self.stack.as_ref().is_some_and(|old| (old.scale - stack.scale).abs() > 0.0005) {
+        let s = &self.model.read(cx).state;
+        let b = s.book.as_ref()?;
+        let room = room_for_two(f32::from(view.width));
+        let across = if s.settings.two_pages && room && b.info.sizes.len() > 1 { 2 } else { 1 };
+        let stack = Stack::new(&b.info.sizes, b.page, b.zoom, [f32::from(view.width), f32::from(view.height)], across);
+        let (seen, had_room) = (b.scale, b.room_for_two);
+        let last = b.info.sizes.len() - 1;
+        let to = if let Some(page) = self.jump.take().map(|p| p.min(last)) {
+            let [from, to] = [self.place.replace(page).unwrap_or(page), page].map(|p| stack.first_of_row(p));
+            if from != to {
+                self.start_turn(to > from, cx);
+            }
+            Some(stack.top(page) - GAP)
+        } else if self
+            .stack
+            .as_ref()
+            .is_some_and(|old| (old.scale - stack.scale).abs() > 0.0005 || old.across != stack.across)
+        {
             Some(stack.from_anchor(self.anchor))
         } else {
             None
@@ -290,6 +361,9 @@ impl Reader {
         }
         if (stack.scale - seen).abs() > 0.0005 {
             self.later(Action::ScaleSeen(stack.scale), cx);
+        }
+        if room != had_room {
+            self.later(Action::RoomForTwo(room), cx);
         }
         let content = size(px(stack.width), px(stack.height));
         self.stack = Some(stack);
@@ -308,7 +382,14 @@ impl Reader {
         let top = f32::from(self.view.top() - bounds.top()).max(0.0);
         let bottom = top + f32::from(self.view.size.height);
         let (first, last) = stack.showing(top, bottom);
-        self.anchor = stack.anchor(top);
+        let middle = f32::from(bounds.left()) + stack.width / 2.0;
+        let edges = [f32::from(self.view.left()), f32::from(self.view.right())];
+        // Kept even on both sides, so that a sheet folds in the middle.
+        let half = stack.half.min(middle - edges[0]).min(edges[1] - middle);
+        let (span, paired) = ([middle - half, middle + half], stack.across > 1);
+        let (backdrop, back) = (hsla(s.backdrop().bg), hsla(t.paper.mix(t.ink, 0.07)));
+        let current = stack.reading(b.page, top, bottom);
+        self.anchor = stack.anchor(current, top);
 
         let pixels = window.scale_factor();
         let tint = Tint { paper: t.paper, ink: t.ink };
@@ -363,8 +444,23 @@ impl Reader {
         let mut want: Vec<Shot> = near.clone().map(shot).collect();
         want.sort_by_key(|z| (z.page < first || z.page > last, z.page < first, z.page));
         let missing = (first..=last).any(|p| !self.pictures.contains_key(&p));
-        let current = stack.reading(b.page, top, bottom);
-        let page_seen = (current != b.page).then_some(current);
+        // On the way to another page, what is on screen is not the page wanted.
+        let settled = self.jump.is_none() && b.jump.is_none();
+        let page_seen = (settled && current != b.page).then_some(current);
+        if settled {
+            self.place = Some(current);
+        }
+        self.still = Some(Still {
+            view: self.view,
+            backdrop,
+            back,
+            pages: scene.fills.iter().map(|(z, c, _)| (*z, *c)).collect(),
+            pictures: scene.pictures.clone(),
+            frames: scene.frames.clone(),
+            text: None,
+            span,
+            paired,
+        });
 
         let far: Vec<usize> = self.pictures.keys().copied().filter(|p| !near.contains(p)).collect();
         self.dropped.extend(far.iter().filter_map(|p| self.pictures.remove(p)).map(|(_, i)| i));
@@ -420,11 +516,15 @@ impl Reader {
             muted: t.ink.mix(t.paper, 0.4),
         };
         if self.flow.as_ref().is_none_or(|f| !Arc::ptr_eq(&f.page, &page) || f.look != look) {
-            self.flow = Some(FlowLayout::new(page, look, window, cx));
+            self.flow = Some(Rc::new(FlowLayout::new(page, look, window, cx)));
         }
         // A new page starts at its top, and so does one asked for by name.
         if self.flow_page.replace(here) != Some(here) || self.jump.take().is_some() {
             self.scroll.set_offset(Point::default());
+        }
+        let from = self.place.replace(here).unwrap_or(here);
+        if from != here {
+            self.start_turn(here > from, cx);
         }
         self.flow.as_ref().map(|f| f.height)
     }
@@ -449,6 +549,28 @@ impl Reader {
             }
         }
         scene.text = Some(bounds.origin);
+        // Without a sheet, the whole view is the page.
+        let sheet = s.settings.background.is_some() || s.settings.keep_book_colors;
+        let page = if sheet {
+            let below = px(80.0);
+            Bounds::from_corners(
+                bounds.origin - point(px(SHEET), px(0.0)),
+                bounds.bottom_right() + point(px(SHEET), below),
+            )
+        } else {
+            self.view
+        };
+        self.still = Some(Still {
+            view: self.view,
+            backdrop: hsla(s.backdrop().bg),
+            back: hsla(t.paper.mix(t.ink, 0.07)),
+            pages: vec![(page, hsla(t.paper))],
+            pictures: Vec::new(),
+            frames: Vec::new(),
+            text: Some((bounds.origin, flow.clone())),
+            span: [f32::from(page.left().max(self.view.left())), f32::from(page.right().min(self.view.right()))],
+            paired: false,
+        });
         scene
     }
 
@@ -485,12 +607,7 @@ impl Reader {
             }
         }
         if let (Some(origin), Some(flow)) = (scene.text, &self.flow) {
-            for l in &flow.blocks {
-                let at = origin + l.at;
-                if Bounds::new(at, l.block.size()).dilate(px(20.0)).intersects(&self.view) {
-                    l.block.paint(at, window, cx);
-                }
-            }
+            flow.paint(origin, self.view, window, cx);
         }
         if let Some(over) = &scene.cursor {
             let placing = self.model.read(cx).state.book.as_ref().is_some_and(|b| b.edit.placing);
@@ -603,6 +720,8 @@ impl Reader {
         let sheet = s.settings.background.is_some() || s.settings.keep_book_colors;
         let paper = hsla(s.theme().paper);
         let Some(height) = self.arrange_flow(view, sheet, window, cx) else {
+            self.end_turn();
+            self.still = None;
             return bars::no_text(&self.model, cx).into_any_element();
         };
         let width = self.flow.as_ref().map_or(0.0, |f| f.look.width);
@@ -860,7 +979,9 @@ impl Render for Reader {
                     .child(
                         div().absolute().inset_0().child(container_query(move |_, _, cx| {
                             over.update(cx, |this, cx| {
-                                let late = !flowing && this.overdue();
+                                let turning = this.turn.is_some();
+                                let late = !flowing && !turning && this.overdue();
+                                let reader = cx.entity();
                                 div()
                                     .size_full()
                                     .relative()
@@ -870,7 +991,13 @@ impl Render for Reader {
                                             .justify_center()
                                             .child(Loader::new("drawing-page", "Drawing the page").motion(how).bare())
                                     })
-                                    .when(!flowing, |s| s.children(this.comments(cx)))
+                                    .when(turning, |s| {
+                                        let paint = move |_, (), window: &mut Window, cx: &mut App| {
+                                            reader.update(cx, |this, cx| this.paint_turn(window, cx));
+                                        };
+                                        s.child(canvas(|_, _, _| {}, paint).absolute().inset_0())
+                                    })
+                                    .when(!flowing && !turning, |s| s.children(this.comments(cx)))
                                     .children(this.tools(cx))
                             })
                         })),
@@ -893,6 +1020,11 @@ impl Reader {
     /// Which change to the PDF the picture of a page shows.
     pub fn picture_rev(&self, page: usize) -> Option<u64> {
         self.pictures.get(&page).map(|(shot, _)| shot.rev)
+    }
+
+    /// A page is on its way over.
+    pub fn is_turning(&self) -> bool {
+        self.turn.is_some()
     }
 
     pub fn picture_count(&self) -> usize {

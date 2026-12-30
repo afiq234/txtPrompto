@@ -43,6 +43,14 @@ pub struct Provider {
     /// Models to offer when the provider cannot list its own.
     #[serde(default)]
     pub models: Vec<String>,
+    /// How hard those models can be asked to think, least first.
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    /// How hard they think unless the reader or the provider says otherwise.
+    #[serde(default)]
+    pub effort: String,
+    #[serde(default)]
+    pub icon: String,
     /// Runs on this machine, so nothing you read leaves it.
     #[serde(default)]
     pub local: bool,

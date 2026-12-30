@@ -139,7 +139,7 @@ impl Roadmap {
             Ok(source) => source,
             Err(why) => return self.view.update(cx, |v, cx| v.fail(why, cx)),
         };
-        let (provider, model) = (s.provider().clone(), s.model());
+        let (provider, model, effort) = (s.provider().clone(), s.model(), s.effort());
         let cancel = Cancel::default();
         let (tx, mut rx) = unbounded();
         self.view.update(cx, |v, cx| v.begin(&scope, cx));
@@ -153,6 +153,7 @@ impl Roadmap {
                 let request = Request {
                     provider: provider.clone(),
                     model: model.clone(),
+                    effort: effort.clone(),
                     system: prompt.system.clone(),
                     turns: vec![Turn { from_reader: true, text: prompt.text.clone() }],
                     images: Vec::new(),

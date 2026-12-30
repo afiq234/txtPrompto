@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use txtpromto::{
     action::{Action, Cmd, Preference},
-    ai::{AiEvent, Status},
+    ai::{AiEvent, Model, Status},
     app,
     color::Rgb,
     data::Tables,
@@ -216,6 +216,8 @@ fn home_screen_and_loading() {
         assert!(ui.shows("Open a file") && ui.shows("The Rust Programming Language"));
         ui.shot(&format!("home-{theme}"));
 
+        // Moving pictures rest while another window is in use.
+        ui.with(|window, _| window.activate_window());
         // Nothing answers for this path, so it stays loading.
         let model = ui.model.clone();
         ui.cx.update(|cx| model.update(cx, |m, cx| {
@@ -227,7 +229,7 @@ fn home_screen_and_loading() {
         let first = ui.shot(&format!("loading-{theme}"));
         std::thread::sleep(Duration::from_millis(400));
         ui.cx.advance_clock(Duration::from_millis(400));
-        assert_ne!(first, ui.shot(&format!("loading-{theme}-later")), "the butterflies move");
+        assert_ne!(first, ui.shot(&format!("loading-{theme}-later")), "the fox moves");
 
         ui.act(Action::Prefer(Preference::Loading(Loading::Still)));
         let first = ui.shot("loading-still");
@@ -528,6 +530,156 @@ fn a_background_leaves_the_book_alone() {
 }
 
 #[test]
+fn two_pages_side_by_side() {
+    for theme in ["daylight", "midnight"] {
+        let mut ui = start(theme, |_, _| {});
+        ui.open("tides.pdf");
+        let place = |ui: &mut Ui, page: usize| {
+            let shell = ui.shell.clone();
+            let size = ui.read(|s| s.book.as_ref().unwrap().info.sizes[page]);
+            ui.cx.update(|cx| shell.read(cx).reader.read(cx).place_of(page, [0.0, 0.0, size[0], size[1]]).unwrap())
+        };
+        let page = |ui: &mut Ui| ui.read(|s| s.book.as_ref().unwrap().page);
+        assert!(place(&mut ui, 1).top() > place(&mut ui, 0).bottom(), "one under another at first");
+
+        // The assistant is open, and there is still room for both.
+        ui.press("secondary-2");
+        let (left, right) = (place(&mut ui, 0), place(&mut ui, 1));
+        assert_eq!(left.top(), right.top());
+        assert!(left.right() < right.left() && left.left() > px(0.0) && right.right() < px(890.0), "{left:?} {right:?}");
+        let pictures = |ui: &mut Ui| {
+            let shell = ui.shell.clone();
+            ui.cx.update(|cx| shell.read(cx).reader.read(cx).picture_count())
+        };
+        ui.until("both pictures", |ui| pictures(ui) == 3);
+        ui.shot(&format!("two-pages-{theme}"));
+
+        // The page touched is the one the assistant is asked about, and it stays so.
+        ui.click_at(point(right.center().x, right.top() + px(20.0)));
+        assert_eq!(page(&mut ui), 1);
+
+        // From the end of the left page into the right one.
+        let texts = ui.read(|s| s.book.as_ref().unwrap().texts.clone());
+        let (a, b) = (texts[0].as_ref().unwrap(), texts[1].as_ref().unwrap());
+        let shell = ui.shell.clone();
+        let (from, to) = ui.cx.update(|cx| {
+            let reader = shell.read(cx).reader.read(cx);
+            (reader.place_of(0, a.boxes[2]).unwrap().center(), reader.place_of(1, b.boxes[4]).unwrap().center())
+        });
+        ui.drag(from, to);
+        let sel = ui.read(|s| s.book.as_ref().unwrap().selection.unwrap());
+        assert_eq!((sel.from.0, sel.to.0), (0, 1));
+        ui.shot(&format!("two-pages-selected-{theme}"));
+        ui.act(Action::Cmd(Cmd::ClearSelection));
+
+        ui.press("pagedown");
+        assert_eq!(page(&mut ui), 2);
+        ui.press("pageup");
+        assert_eq!(page(&mut ui), 0);
+        ui.act(Action::GoTo(1));
+        assert_eq!(page(&mut ui), 1, "a page on the right can be gone to");
+        ui.act(Action::Cmd(Cmd::FitPage));
+        let whole = place(&mut ui, 1);
+        assert!(whole.size.height < px(800.0) && page(&mut ui) == 1, "{whole:?}");
+        ui.shot(&format!("two-pages-whole-{theme}"));
+
+        // Back to one, still on the same page.
+        ui.press("secondary-2");
+        assert_eq!(page(&mut ui), 1);
+        assert!(place(&mut ui, 1).top() > place(&mut ui, 0).bottom());
+    }
+}
+
+/// Stopped half way, a page shows both what it leaves and what it brings.
+#[test]
+fn pages_turn_like_paper() {
+    for theme in ["daylight", "dusk"] {
+        for (name, file, two) in [("one", "tides.pdf", false), ("two", "tides.pdf", true), ("text", "tides.epub", false)] {
+            let mut ui = start(theme, |s, _| s.two_pages = two);
+            ui.open(file);
+            let turning = |ui: &mut Ui| {
+                let shell = ui.shell.clone();
+                ui.cx.update(|cx| shell.read(cx).reader.read(cx).is_turning())
+            };
+            let hold = |ui: &mut Ui, at: Option<f32>| {
+                let shell = ui.shell.clone();
+                ui.cx.update(|cx| shell.read(cx).reader.clone().update(cx, |r, _| r.hold_turn = at));
+            };
+            assert!(!turning(&mut ui), "opening a book turns nothing");
+            if !name.contains("text") {
+                ui.until("all pictures", |ui| {
+                    let shell = ui.shell.clone();
+                    ui.cx.update(|cx| shell.read(cx).reader.read(cx).picture_count()) == 3
+                });
+            }
+            let before = ui.shot(&format!("turn-{name}-{theme}-before"));
+            for (way, cmd) in [("next", Cmd::NextPage), ("back", Cmd::PrevPage)] {
+                hold(&mut ui, Some(0.0));
+                ui.act(Action::Cmd(cmd));
+                assert!(turning(&mut ui));
+                let mut last = ui.shot("turn-start");
+                for at in [0.3, 0.5, 0.7] {
+                    hold(&mut ui, Some(at));
+                    ui.settle();
+                    let now = ui.shot(&format!("turn-{name}-{theme}-{way}-{at}"));
+                    assert_ne!(now, last, "it moves");
+                    last = now;
+                }
+                hold(&mut ui, None);
+                ui.until("the end of the turn", |ui| !turning(ui));
+                ui.settle();
+                assert_ne!(ui.shot(&format!("turn-{name}-{theme}-{way}-after")), last);
+            }
+            let after = ui.shot("turn-returned");
+            let same = before.pixels().zip(after.pixels()).filter(|(a, b)| a == b).count();
+            assert!(same * 1000 > before.pixels().len() * 995, "there and back leaves nothing behind");
+
+            // Not for a place on the pages already shown, nor when it is switched off.
+            ui.act(Action::GoTo(0));
+            assert!(!turning(&mut ui));
+            ui.act(Action::Prefer(Preference::PageFlip(false)));
+            hold(&mut ui, Some(0.5));
+            ui.act(Action::Cmd(Cmd::NextPage));
+            assert!(!turning(&mut ui));
+        }
+    }
+}
+
+#[test]
+fn two_pages_need_room() {
+    let mut ui = start_sized("dusk", 900.0, 700.0, |s, _| s.two_pages = true);
+    ui.open("tides.pdf");
+    let paired = |ui: &mut Ui| {
+        let shell = ui.shell.clone();
+        ui.cx.update(|cx| {
+            let reader = shell.read(cx).reader.read(cx);
+            let top = |p| reader.place_of(p, [0.0; 4]).unwrap().top();
+            (top(0) == top(1), top(1))
+        })
+    };
+    let near_the_top = |y: Pixels| y > px(60.0) && y < px(130.0);
+    assert!(!paired(&mut ui).0, "the assistant takes the room");
+    assert!(!ui.read(|s| s.book.as_ref().unwrap().room_for_two));
+    ui.act(Action::Cmd(Cmd::NextPage));
+    assert_eq!(ui.read(|s| s.book.as_ref().unwrap().page), 1);
+    assert!(near_the_top(paired(&mut ui).1));
+    ui.press("secondary-j");
+    let (both, top) = paired(&mut ui);
+    assert!(both, "closing it makes room");
+    assert!(near_the_top(top), "the page being read is still in view: {top:?}");
+    assert_eq!(ui.read(|s| s.book.as_ref().unwrap().page), 1, "and keeps the place");
+    ui.until("the picture of each page", |ui| {
+        let shell = ui.shell.clone();
+        ui.cx.update(|cx| (0..2).all(|p| shell.read(cx).reader.read(cx).picture_rev(p).is_some()))
+    });
+    ui.shot("two-pages-room");
+    ui.press("secondary-j");
+    let (both, top) = paired(&mut ui);
+    assert!(!both && near_the_top(top), "and back: {top:?}");
+    assert_eq!(ui.read(|s| s.book.as_ref().unwrap().page), 1);
+}
+
+#[test]
 fn fonts_are_what_was_asked_for_or_alike() {
     let mut ui = start("daylight", |_, _| {});
     let (font, installed) = ui.cx.update(|cx| {
@@ -585,20 +737,84 @@ fn model_picker() {
         }
     });
     ui.open("tides.pdf");
-    ui.click("Claude");
-    ui.settle();
+    ui.click("Model: Claude");
     std::thread::sleep(Duration::from_millis(300));
     ui.settle();
-    for p in ["claude", "codex", "ollama"] {
-        let ready = p != "codex";
-        let detail = "codex is not installed. Install Codex (npm i -g @openai/codex), then run: codex login".into();
-        let models = if ready { vec!["one".to_owned(), "two".to_owned()] } else { vec![] };
-        ui.act(Action::ProviderStatus(p.into(), Status { ready, detail, models }));
-    }
+    let model = |id: &str, name: &str, standard, more| Model {
+        id: id.into(),
+        name: name.into(),
+        efforts: ["low", "medium", "high", "xhigh", "max"].map(String::from).to_vec(),
+        standard,
+        more,
+        ..Model::default()
+    };
+    let claude = vec![
+        model("opus", "Claude Opus 5.5", true, false),
+        model("sonnet", "Claude Sonnet 5.5", false, false),
+        model("fable", "Claude Fable 5.2", false, false),
+        Model { efforts: vec![], ..model("haiku", "Claude Haiku 5.5", false, false) },
+        model("claude-opus-5", "Claude Opus 5", false, true),
+    ];
+    let detail = "codex is not installed. Install Codex (npm i -g @openai/codex), then run: codex login";
+    let ready = |models| Status { ready: true, detail: String::new(), models };
+    ui.act(Action::ProviderStatus("claude".into(), ready(claude)));
+    ui.act(Action::ProviderStatus("ollama".into(), ready(vec![model("qwen3-vl", "qwen3-vl", false, false)])));
+    ui.act(Action::ProviderStatus("codex".into(), Status { detail: detail.into(), ..Status::default() }));
     ui.shot("models");
+    let now = |ui: &mut Ui| ui.read(|s| (s.settings.provider.clone(), s.model(), s.effort()));
+    let is = |p: &str, m: &str, e: &str| (p.to_owned(), m.to_owned(), e.to_owned());
+    assert!(ui.shows("Model: Opus 5.5 Medium"), "the usual model has its name");
+
+    ui.click("Claude Sonnet 5.5");
+    ui.click("Extra High");
+    assert_eq!(now(&mut ui), is("claude", "sonnet", "xhigh"));
+    assert!(ui.shows("Model: Sonnet 5.5 Extra High"));
+
+    // The shortcut is for the list, not for the size of the page.
+    ui.press("ctrl-4");
+    assert_eq!(now(&mut ui), is("claude", "haiku", ""), "a model without levels is sent none");
+    ui.shot("models-no-levels");
+    ui.press("ctrl-3");
+    assert_eq!(now(&mut ui), is("claude", "fable", "xhigh"), "the level is still known");
+
+    assert!(!ui.shows("Claude Opus 5"));
+    ui.click("Show more");
+    assert!(ui.shows("Claude Opus 5"));
+
+    // A star keeps a model without choosing it.
+    ui.click("Add to favorites: Claude Opus 5.5");
+    assert_eq!(now(&mut ui).1, "fable");
+    ui.click("Favorites");
+    assert!(ui.shows("Claude Opus 5.5") && !ui.shows("Claude Sonnet 5.5"));
+    ui.shot("models-favorites");
+    ui.click("Remove from favorites: Claude Opus 5.5");
+    assert!(ui.read(|s| s.settings.favorites.is_empty()));
+
+    // Looking at a provider does not choose it.
     ui.click("GPT (Codex)");
-    assert_eq!(ui.read(|s| s.settings.provider.clone()), "codex");
     ui.shot("models-setup");
+    assert_eq!(now(&mut ui).0, "claude");
+
+    ui.type_in("qwen");
+    ui.shot("models-search");
+    ui.press("enter");
+    assert_eq!(now(&mut ui), is("ollama", "qwen3-vl", ""));
+    assert!(!ui.shows("Search models"), "enter closes the list");
+    ui.shot("models-closed");
+}
+
+#[test]
+fn model_picker_fits_a_small_window() {
+    let mut ui = start_sized("daylight", 640.0, 480.0, |_, t| {
+        for p in &mut t.providers {
+            p.command = "no-such-program".into();
+        }
+    });
+    ui.click("Model: Claude");
+    ui.shot("models-small");
+    assert!(ui.shows("Reasoning") || ui.shows("Medium"));
+    ui.press("escape");
+    assert!(!ui.shows("Search models"));
 }
 
 #[test]

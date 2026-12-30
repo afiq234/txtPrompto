@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use txtpromto::{
     action::{Action, Cmd, Effect, HostRequest, Preference, Scope},
-    ai::AiEvent,
+    ai::{AiEvent, Model, Status},
     color::Rgb,
     command,
     data::{Tables, Transport},
@@ -16,7 +16,7 @@ use txtpromto::{
     },
     menu::{Edit, Entry, Run, menus},
     light::{Reading, Source, clock_lux},
-    state::{BookMemory, Dialog, Face, Mode, Phase, Selection, Settings, State},
+    state::{BookMemory, Dialog, Face, Loading, Mode, Phase, Selection, Settings, State},
     ui::keys::keystroke,
     update::{update, whole_text},
 };
@@ -366,6 +366,39 @@ fn going_past_either_end_stays_in_the_book() {
 }
 
 #[test]
+fn two_pages_turn_together_while_there_is_room() {
+    let mut s = with_book(&[A, B, A, B, A]);
+    let go = |s: &mut State, cmd| {
+        update(s, Action::Cmd(cmd));
+        s.book.as_ref().unwrap().page
+    };
+    let fx = update(&mut s, Action::Cmd(Cmd::TwoPages));
+    assert!(fx.iter().any(|e| matches!(e, Effect::SaveSettings)) && Cmd::TwoPages.checked(&s));
+    assert_eq!(s.notice, None);
+    let there: Vec<_> = [Cmd::NextPage; 3].map(|c| go(&mut s, c)).into();
+    assert_eq!(there, [2, 4, 4]);
+    assert!(!Cmd::NextPage.enabled(&s));
+    update(&mut s, Action::PageSeen(3));
+    assert_eq!(go(&mut s, Cmd::PrevPage), 0, "from the right page to the pair before");
+    update(&mut s, Action::PageSeen(1));
+    assert!(!Cmd::PrevPage.enabled(&s), "the first pair has none before it");
+
+    // One page is all that fits, so it turns one at a time, and says why.
+    update(&mut s, Action::RoomForTwo(false));
+    assert_eq!(go(&mut s, Cmd::NextPage), 2);
+    update(&mut s, Action::Cmd(Cmd::TwoPages));
+    assert_eq!(s.notice, None);
+    update(&mut s, Action::Cmd(Cmd::TwoPages));
+    assert!(s.notice.as_ref().unwrap().contains("more room"));
+
+    // Clean text is one page at a time too.
+    update(&mut s, Action::RoomForTwo(true));
+    update(&mut s, Action::Cmd(Cmd::ToggleText));
+    assert_eq!(go(&mut s, Cmd::NextPage), 3);
+    assert!(!Cmd::TwoPages.enabled(&s));
+}
+
+#[test]
 fn unfence_only_removes_a_fence_around_everything() {
     use txtpromto::runtime::unfence;
     assert_eq!(unfence("```markdown\n# Hi\n```"), "# Hi");
@@ -451,6 +484,8 @@ fn settings_survive_a_round_trip_and_an_older_file() {
     let json = serde_json::to_string(&s.settings).unwrap();
     let back: Settings = serde_json::from_str(&json).unwrap();
     assert_eq!((back.accent, back.ui_font_size), (Some(Rgb(1, 2, 3)), 20.0));
+    let before_the_fox: Settings = serde_json::from_str(r#"{"loading":"butterflies","font_size":21.0}"#).unwrap();
+    assert_eq!((before_the_fox.loading, before_the_fox.font_size), (Loading::Fox, 21.0));
     let old: Settings = serde_json::from_str(r#"{"theme":"dusk","auto_light":true,"font_size":21.0}"#).unwrap();
     assert_eq!((old.font_size, old.ui_font.as_str()), (21.0, "Arial"));
 }
@@ -779,4 +814,38 @@ fn an_update_closes_the_app_and_comes_back_to_the_book() {
     assert!(matches!(fx.last(), Some(Effect::Host(HostRequest::Quit))));
     assert!(s.upgrade.restart);
     assert_eq!(s.settings.reopen, Some("/x/tides.pdf".into()));
+}
+
+#[test]
+fn a_model_and_its_reasoning_go_with_the_question() {
+    let mut s = state();
+    let ask = |s: &mut State| {
+        s.chat = Default::default();
+        update(s, Action::Draft("Why?".into()));
+        let request = the_ask(update(s, Action::Ask)).1;
+        (request.provider.id, request.model, request.effort)
+    };
+    let is = |p: &str, m: &str, e: &str| (p.to_owned(), m.to_owned(), e.to_owned());
+    assert_eq!(ask(&mut s), is("claude", "", "medium"), "before anything is known or chosen");
+
+    update(&mut s, Action::PickModel("claude".into(), "opus".into()));
+    update(&mut s, Action::SetEffort("max".into()));
+    assert_eq!(ask(&mut s), is("claude", "opus", "max"));
+    assert_eq!(s.chat.messages[1].note, "Claude · Opus");
+
+    // What the provider says it can do goes before what was chosen.
+    let models = vec![Model { id: "opus".into(), name: "Claude Opus 5.5".into(), ..Model::default() }];
+    update(&mut s, Action::ProviderStatus("claude".into(), Status { ready: true, models, ..Status::default() }));
+    assert_eq!(ask(&mut s), is("claude", "opus", ""));
+    assert_eq!(s.chat.messages[1].note, "Claude · Opus 5.5");
+
+    update(&mut s, Action::PickModel("ollama".into(), "qwen3-vl".into()));
+    assert_eq!(ask(&mut s), is("ollama", "qwen3-vl", ""), "each provider has its own level");
+}
+
+#[test]
+fn old_settings_still_open() {
+    let old = r#"{"provider": "claude", "models": {"claude": "opus"}}"#;
+    let set: Settings = serde_json::from_str(old).unwrap();
+    assert!(set.models["claude"] == "opus" && set.efforts.is_empty() && set.favorites.is_empty());
 }

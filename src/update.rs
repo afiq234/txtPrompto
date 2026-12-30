@@ -78,6 +78,7 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
                         jump: Some(page),
                         zoom: Zoom::Width,
                         scale: 1.0,
+                        room_for_two: true,
                         face: Face::Pages,
                         selection: None,
                         transcripts,
@@ -122,6 +123,11 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
         Action::ScaleSeen(scale) => {
             if let Some(b) = &mut s.book {
                 b.scale = scale;
+            }
+        }
+        Action::RoomForTwo(room) => {
+            if let Some(b) = &mut s.book {
+                b.room_for_two = room;
             }
         }
         Action::Select(sel) => {
@@ -300,6 +306,28 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
                 s.settings.models.remove(&id);
             } else {
                 s.settings.models.insert(id, model);
+            }
+            fx.push(Effect::SaveSettings);
+        }
+        Action::PickModel(provider, model) => {
+            s.settings.provider = provider;
+            fx.extend(update(s, Action::SetModel(model)));
+        }
+        Action::SetEffort(effort) => {
+            let id = s.provider().id.clone();
+            if effort.is_empty() {
+                s.settings.efforts.remove(&id);
+            } else {
+                s.settings.efforts.insert(id, effort);
+            }
+            fx.push(Effect::SaveSettings);
+        }
+        Action::ToggleFavorite(provider, model) => {
+            let row = (provider, model);
+            let list = &mut s.settings.favorites;
+            match list.iter().position(|f| *f == row) {
+                Some(at) => drop(list.remove(at)),
+                None => list.push(row),
             }
             fx.push(Effect::SaveSettings);
         }
@@ -486,8 +514,8 @@ fn command(s: &mut State, cmd: Cmd, fx: &mut Vec<Effect>) {
                 fx.push(Effect::Host(HostRequest::FocusPageBox));
             }
         }
-        Cmd::NextPage => go_to(s, page + 1),
-        Cmd::PrevPage => go_to(s, page.saturating_sub(1)),
+        Cmd::NextPage => go_to(s, s.next_page().unwrap_or(page)),
+        Cmd::PrevPage => go_to(s, s.prev_page().unwrap_or(page)),
         Cmd::FirstPage => go_to(s, 0),
         Cmd::LastPage => go_to(s, usize::MAX),
         Cmd::ZoomIn | Cmd::ZoomOut => {
@@ -505,6 +533,18 @@ fn command(s: &mut State, cmd: Cmd, fx: &mut Vec<Effect>) {
             if let Some(b) = &mut s.book {
                 b.zoom = if cmd == Cmd::FitWidth { Zoom::Width } else { Zoom::Page };
             }
+        }
+        Cmd::TwoPages => {
+            let Some(b) = s.book.as_mut().filter(|b| !b.is_flowing()) else { return };
+            s.settings.two_pages = !s.settings.two_pages;
+            if matches!(b.zoom, Zoom::Fixed(_)) {
+                // A size chosen for one page seldom suits two.
+                b.zoom = Zoom::Width;
+            }
+            if s.settings.two_pages && !b.room_for_two {
+                s.notice = Some("Two pages need more room. Widen the window or close a side panel.".into());
+            }
+            fx.push(Effect::SaveSettings);
         }
         Cmd::ToggleAssistant => {
             // In focus mode the panels are hidden, so asking for one leaves it.
@@ -824,8 +864,8 @@ fn hits_on(b: &OpenBook, page: usize, query: &str) -> Vec<Hit> {
 }
 
 fn by_line(s: &State) -> String {
-    let model = s.model();
-    if model.is_empty() { s.provider().name.clone() } else { format!("{} · {model}", s.provider().name) }
+    let name = &s.provider().name;
+    s.current_model().map_or_else(|| name.clone(), |m| format!("{name} · {}", m.short()))
 }
 
 fn stop_transcribing(s: &mut State, fx: &mut Vec<Effect>) {
@@ -969,7 +1009,14 @@ fn ask(s: &mut State, assist: &Assist, fx: &mut Vec<Effect>) {
         sel.done = false;
     }
     let request =
-        Request { model: s.model(), provider, system: s.tables.assists.system.clone(), turns, images: Vec::new() };
+        Request {
+            model: s.model(),
+            effort: s.effort(),
+            provider,
+            system: s.tables.assists.system.clone(),
+            turns,
+            images: Vec::new(),
+        };
     fx.extend([Effect::SaveMemory, Effect::Ask { job, request, page_image: picture }]);
 }
 
@@ -1004,6 +1051,7 @@ fn next_transcript(s: &mut State, fx: &mut Vec<Effect>) {
     let request = Request {
         provider: s.provider().clone(),
         model: s.model(),
+        effort: s.effort(),
         system: s.tables.assists.transcribe_system.clone(),
         turns: vec![Turn { from_reader: true, text: s.tables.assists.transcribe_prompt.clone() }],
         images: Vec::new(),
@@ -1069,6 +1117,7 @@ fn prefer(s: &mut State, choice: Preference, fx: &mut Vec<Effect>) {
         Preference::BookFont(name) => set.book_font = name,
         Preference::LineHeight(v) => set.line_height = v.clamp(1.2, 2.2),
         Preference::RestoreLast(on) => set.restore_last = on,
+        Preference::PageFlip(on) => set.page_flip = on,
         Preference::AutoUpdate(on) => set.auto_update = on,
         Preference::DevelopmentBuilds(on) => {
             set.development_builds = on;

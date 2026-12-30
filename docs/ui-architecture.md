@@ -60,13 +60,13 @@ model, not each other, except the shell, which places them in the window.
 | `SliderRow` | Label, slider and value; the settings and the look panel share it | 4 |
 | `card`, `quote`, `modal`, `veil` | Things other things sit on, or under | 3, 1, 4, 2 |
 | `Toast`, `EmptyState` | A passing message; what to show where there is nothing | 1, 2 |
-| `Loader` | The book and butterflies, a spinner, or stillness | 6 |
+| `Loader` | The running fox, a spinner, or stillness | 6 |
 | `MenuBar` | Click to open, then move with pointer or arrows | 1 |
 | `split` | An edge between two panels that can be dragged | 2 |
 | `TextBlock` | Shaped text that can say which letter is under the pointer | 2 |
 | `Palette`, `font::resolve` | Colours and type for all of them; the nearest installed font | all |
 
-Four habits make them reusable:
+Three habits make them reusable:
 
 - **Plain values in, callbacks out.** `Row::new(id, title).on_click(…)` does not
   know whether it is a chapter or a model.
@@ -74,9 +74,6 @@ Four habits make them reusable:
   colours the stock GPUI Kit components, so everything changes together.
 - **Data where others would have code.** `MenuBar` asks a function for its
   entries each time it opens. It has no idea what "Open File" means.
-- **Drawing apart from deciding.** `loader::scene(t)` returns the shapes of the
-  animation at a moment, as plain numbers. A test checks that the butterflies
-  stay in the box and that the loop has no jump, without drawing anything.
 
 To see them with no application behind them:
 
@@ -99,6 +96,10 @@ To use them elsewhere, depend on `promto-kit`, build a `Palette`, and `apply` it
 | Looks, dragging, zoom | `view/` | `cargo run -p promto-roadmap --example demo -- map.mmd` |
 | The model, the text, saved maps | `src/ui/roadmap.rs` | `cargo test --test ui roadmap` |
 | Side by side, tabs, dragging them | `src/ui/panes.rs` | `cargo test --test ui tabs` |
+
+The model picker is `src/ui/picker.rs`. What it lists comes from each provider's `probe` in
+`src/ai`, and from `providers.toml` until that has answered. The marks in `assets/providers` are from
+[Simple Icons](https://simpleicons.org) (CC0) and belong to their owners.
 
 "Copy as Mermaid" in the app gives the text of a map, to save as `map.mmd` and look at in the demo.
 

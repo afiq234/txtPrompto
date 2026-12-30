@@ -35,6 +35,7 @@ pub enum Cmd {
     ZoomOut,
     FitWidth,
     FitPage,
+    TwoPages,
     ToggleAssistant,
     WidenAssistant,
     ToggleSidebar,
@@ -96,6 +97,8 @@ pub enum Action {
     PageSeen(usize),
     SetZoom(Zoom),
     ScaleSeen(f32),
+    /// Whether two pages fit side by side, reported by the view.
+    RoomForTwo(bool),
     Select(Option<Selection>),
     Search(String),
     ShowTab(crate::state::Tab),
@@ -125,6 +128,12 @@ pub enum Action {
     Ai(u64, AiEvent),
     SetProvider(String),
     SetModel(String),
+    /// A provider and one of its models.
+    PickModel(String, String),
+    /// How hard to think. Empty goes back to what is usual.
+    SetEffort(String),
+    /// A provider and one of its models, starred or no longer.
+    ToggleFavorite(String, String),
     ProbeProviders,
     ProviderStatus(String, Status),
 
@@ -179,6 +188,7 @@ pub enum Preference {
     BookFont(String),
     LineHeight(f32),
     RestoreLast(bool),
+    PageFlip(bool),
     AutoUpdate(bool),
     DevelopmentBuilds(bool),
     Loading(Loading),
