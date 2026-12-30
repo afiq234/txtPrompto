@@ -1,6 +1,6 @@
 //! Right panel: the conversation, and the box you type in.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use gpui_kit::{
     component::{
@@ -24,7 +24,7 @@ use crate::{
     action::{Action, Cmd},
     command::hint,
     data::Place,
-    state::{Message, Role as Who, State, session_title},
+    state::{Loading, Message, Role as Who, State, session_title},
 };
 
 pub struct Assistant {
@@ -250,11 +250,7 @@ impl Assistant {
             })
             .when(live && m.text.is_empty(), |el| {
                 el.child(
-                    div().py_4().flex().justify_center().child(
-                        Loader::new("asking", format!("Asking {}", m.note))
-                            .size(px(120.0))
-                            .motion(motion(s.settings.loading)),
-                    ),
+                    div().py_4().flex().justify_center().child(asking(s.settings.loading, cx)),
                 )
             })
             .when(!m.error.is_empty(), |el| {
@@ -502,4 +498,31 @@ impl Render for Assistant {
             .child(div().flex_1().min_h_0().child(body))
             .child(self.compose(s, cx))
     }
+}
+
+/// The golden fox running round, played while a model works on an answer.
+static FOX: LazyLock<Arc<Image>> =
+    LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Webp, include_bytes!("../../assets/loading/fox.webp").to_vec())));
+
+/// What shows while an answer is on its way. The plain spinner and "no
+/// movement" settings are kept: only the moving picture is the fox.
+fn asking(loading: Loading, cx: &App) -> AnyElement {
+    let label: SharedString = "Connecting the dots".into();
+    if loading != Loading::Butterflies {
+        return Loader::new("asking", label).size(px(120.0)).motion(motion(loading)).into_any_element();
+    }
+    let p = cx.palette();
+    div()
+        .id("asking")
+        .role(Role::Status)
+        .aria_label(label.clone())
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_2()
+        // Without an id the image keeps no state, and an animation never leaves its first frame.
+        // Only the fox is drawn: the rest is clear.
+        .child(img(ImageSource::Image(FOX.clone())).h(px(120.0)).id("asking-fox"))
+        .child(div().text_size(p.small()).text_color(p.muted).child(label))
+        .into_any_element()
 }
