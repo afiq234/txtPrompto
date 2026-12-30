@@ -126,7 +126,7 @@ impl Render for Toolbar {
                     .child(b.info.title.clone()),
             )
             .when(b.info.kind == Kind::Paged, |bar| {
-                bar.children(faces.map(|(face, icon, hint)| {
+                bar.child(button(Cmd::TwoPages, "book-open")).child(gap()).children(faces.map(|(face, icon, hint)| {
                     let (model, on) = (model.clone(), b.face == face);
                     icon_button(icon, icon, hint).selected(on).on_click(move |_, _, cx| {
                         if !on {
