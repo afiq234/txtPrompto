@@ -590,6 +590,61 @@ fn two_pages_side_by_side() {
     }
 }
 
+/// Stopped half way, a page shows both what it leaves and what it brings.
+#[test]
+fn pages_turn_like_paper() {
+    for theme in ["daylight", "dusk"] {
+        for (name, file, two) in [("one", "tides.pdf", false), ("two", "tides.pdf", true), ("text", "tides.epub", false)] {
+            let mut ui = start(theme, |s, _| s.two_pages = two);
+            ui.open(file);
+            let turning = |ui: &mut Ui| {
+                let shell = ui.shell.clone();
+                ui.cx.update(|cx| shell.read(cx).reader.read(cx).is_turning())
+            };
+            let hold = |ui: &mut Ui, at: Option<f32>| {
+                let shell = ui.shell.clone();
+                ui.cx.update(|cx| shell.read(cx).reader.clone().update(cx, |r, _| r.hold_turn = at));
+            };
+            assert!(!turning(&mut ui), "opening a book turns nothing");
+            if !name.contains("text") {
+                ui.until("all pictures", |ui| {
+                    let shell = ui.shell.clone();
+                    ui.cx.update(|cx| shell.read(cx).reader.read(cx).picture_count()) == 3
+                });
+            }
+            let before = ui.shot(&format!("turn-{name}-{theme}-before"));
+            for (way, cmd) in [("next", Cmd::NextPage), ("back", Cmd::PrevPage)] {
+                hold(&mut ui, Some(0.0));
+                ui.act(Action::Cmd(cmd));
+                assert!(turning(&mut ui));
+                let mut last = ui.shot("turn-start");
+                for at in [0.3, 0.5, 0.7] {
+                    hold(&mut ui, Some(at));
+                    ui.settle();
+                    let now = ui.shot(&format!("turn-{name}-{theme}-{way}-{at}"));
+                    assert_ne!(now, last, "it moves");
+                    last = now;
+                }
+                hold(&mut ui, None);
+                ui.until("the end of the turn", |ui| !turning(ui));
+                ui.settle();
+                assert_ne!(ui.shot(&format!("turn-{name}-{theme}-{way}-after")), last);
+            }
+            let after = ui.shot("turn-returned");
+            let same = before.pixels().zip(after.pixels()).filter(|(a, b)| a == b).count();
+            assert!(same * 1000 > before.pixels().len() * 995, "there and back leaves nothing behind");
+
+            // Not for a place on the pages already shown, nor when it is switched off.
+            ui.act(Action::GoTo(0));
+            assert!(!turning(&mut ui));
+            ui.act(Action::Prefer(Preference::PageFlip(false)));
+            hold(&mut ui, Some(0.5));
+            ui.act(Action::Cmd(Cmd::NextPage));
+            assert!(!turning(&mut ui));
+        }
+    }
+}
+
 #[test]
 fn two_pages_need_room() {
     let mut ui = start_sized("dusk", 900.0, 700.0, |s, _| s.two_pages = true);

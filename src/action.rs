@@ -182,6 +182,7 @@ pub enum Preference {
     BookFont(String),
     LineHeight(f32),
     RestoreLast(bool),
+    PageFlip(bool),
     AutoUpdate(bool),
     DevelopmentBuilds(bool),
     Loading(Loading),

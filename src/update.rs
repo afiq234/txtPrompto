@@ -1087,6 +1087,7 @@ fn prefer(s: &mut State, choice: Preference, fx: &mut Vec<Effect>) {
         Preference::BookFont(name) => set.book_font = name,
         Preference::LineHeight(v) => set.line_height = v.clamp(1.2, 2.2),
         Preference::RestoreLast(on) => set.restore_last = on,
+        Preference::PageFlip(on) => set.page_flip = on,
         Preference::AutoUpdate(on) => set.auto_update = on,
         Preference::DevelopmentBuilds(on) => {
             set.development_builds = on;
