@@ -273,3 +273,83 @@ fn a_bad_file_does_not_stop_the_next_one() {
     }
     std::fs::remove_dir_all(dir).ok();
 }
+
+/// The covers that arrive for these files, by name.
+fn covers(files: &[(&str, &[u8])]) -> std::collections::HashMap<String, txtpromto::color::Picture> {
+    let dir = std::env::temp_dir().join(format!("txtpromto-covers-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let paths: Vec<PathBuf> = files.iter().map(|(name, _)| dir.join(name)).collect();
+    for (path, (_, bytes)) in paths.iter().zip(files) {
+        std::fs::write(path, bytes).unwrap();
+    }
+    let (engine, rx) = engine();
+    engine.send(ToEngine::Covers(paths));
+    // They come in order, so this one marks the end.
+    engine.send(ToEngine::Covers(vec![fixture("scan.png")]));
+    let mut found = std::collections::HashMap::new();
+    while let Ok(FromEngine::Cover(path, picture)) = rx.recv_timeout(Duration::from_secs(60)) {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if name == "scan.png" {
+            break;
+        }
+        found.insert(name, picture);
+    }
+    std::fs::remove_dir_all(dir).ok();
+    found
+}
+
+#[test]
+fn books_show_their_covers() {
+    let red = image::RgbaImage::from_pixel(600, 900, image::Rgba([200, 30, 30, 255]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    red.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let png = png.into_inner();
+    let epub = |opf: &str| {
+        epub_with(&[("META-INF/container.xml", CONTAINER), ("b.opf", opf.as_bytes()), ("img/front.png", &png)])
+    };
+    let item = |more: &str| format!(r#"<item id="i1" href="img/front.png" media-type="image/png" {more}/>"#);
+    let three = epub(&format!("<package>{}</package>", item(r#"properties="cover-image""#)));
+    let two = epub(&format!(r#"<package><meta name="cover" content="i1"/>{}</package>"#, item("")));
+    let none = epub(&format!("<package>{}</package>", item("")));
+    // Not named a cover anywhere, but it fills the first page.
+    let page = epub(&format!(
+        r#"<package>{}<item id="p" href="text/p.html" media-type="application/xhtml+xml"/><itemref idref="p"/></package>"#,
+        item("")
+    ));
+    let svg = br#"<html><body><svg><image width="6" xlink:href="../img/front.png"/></svg></body></html>"#;
+    let page = {
+        let mut z = zip::ZipWriter::new_append(std::io::Cursor::new(page)).unwrap();
+        z.start_file("text/p.html", zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(svg).unwrap();
+        z.finish().unwrap().into_inner()
+    };
+    let text = std::fs::read(fixture("tides.pdf")).unwrap();
+    let pdf = |draw: &str| {
+        format!(
+            "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n\
+             3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 600]/Contents 4 0 R>>endobj\n\
+             4 0 obj<</Length {}>>stream\n{draw}\nendstream endobj\ntrailer<</Root 1 0 R>>\n%%EOF",
+            draw.len()
+        )
+    };
+
+    let found = covers(&[
+        ("three.epub", &three),
+        ("two.epub", &two),
+        ("none.epub", &none),
+        ("broken.epub", b"not a zip"),
+        ("broken.pdf", b"%PDF-1.4 nothing"),
+        ("notes.txt", b"Only words"),
+        ("page.epub", &page),
+        ("text.pdf", &text),
+        ("blank.pdf", pdf("").as_bytes()),
+        ("front.pdf", pdf("0.8 0.1 0.1 rg 0 400 400 200 re f").as_bytes()),
+    ]);
+    let mut names: Vec<&str> = found.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["front.pdf", "page.epub", "three.epub", "two.epub"]);
+    assert_eq!(found["two.epub"].pixel(100, 100), txtpromto::color::Rgb(200, 30, 30));
+    for c in found.values() {
+        assert!(c.width <= 320 && c.height <= 480 && c.height > 400, "{}x{}", c.width, c.height);
+    }
+}

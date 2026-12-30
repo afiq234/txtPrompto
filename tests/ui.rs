@@ -423,6 +423,36 @@ fn the_command_palette_finds_and_runs() {
 }
 
 #[test]
+fn home_shows_books_by_their_covers() {
+    for (theme, w) in [("dusk", 1280.0), ("daylight", 1840.0), ("midnight", 700.0)] {
+        let mut ui = start_sized(theme, w, 900.0, |s, _| {
+            let book = |file: &str, title: &str, page, pages| txtpromto::state::Recent {
+                path: Path::new(env!("CARGO_MANIFEST_DIR")).join(file),
+                title: title.into(),
+                page,
+                pages,
+            };
+            s.recent = vec![
+                book("tests/fixtures/tides.pdf", "Tides", 1, 3),
+                book("assets/icon/icon-256.png", "A square picture", 0, 1),
+                book("README.md", "Notes on the sea, with a title long enough to need several lines", 7, 9),
+                book("gone.epub", "_A_file_name_without_any_spaces_to_break_at_(v2)", 767, 768),
+                book("tests/fixtures/tides.epub", "Tides, reflowed", 0, 2),
+                book("tests/fixtures/scan.png", "scan", 0, 1),
+                book("LICENSE", "The Rust Programming Language", 41, 552),
+            ];
+        });
+        ui.until("the covers", |ui| {
+            let shell = ui.shell.clone();
+            ui.cx.update(|cx| shell.read(cx).home.read(cx).cover_count() == 2)
+        });
+        ui.shot(&format!("library-{theme}"));
+        ui.click("Tides");
+        ui.until("the book", |ui| ui.read(|s| s.book.is_some()));
+    }
+}
+
+#[test]
 fn settings_from_home_and_from_a_book() {
     let mut ui = start("daylight", |_, _| {});
     ui.click("Settings");

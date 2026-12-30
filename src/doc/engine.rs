@@ -4,6 +4,7 @@
 use std::{
     cell::OnceCell,
     collections::VecDeque,
+    io::Read,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -40,6 +41,8 @@ pub struct Shot {
 pub enum ToEngine {
     Open(PathBuf),
     Close,
+    /// Books to show the front of, when there is nothing more pressing.
+    Covers(Vec<PathBuf>),
     /// Everything the view would like drawn, most urgent first. Replaces the
     /// previous list, so pages scrolled past are never rendered.
     Want(Vec<Shot>),
@@ -69,6 +72,8 @@ pub enum FromEngine {
     Opened(PathBuf, Result<Box<Book>, String>),
     Text(String, usize, PageText),
     Shot(String, Shot, Picture),
+    /// Only sent for books that have a cover to show.
+    Cover(PathBuf, Picture),
     Edited(String, u64, Result<Box<Edited>, String>),
     Look(String, Look),
     Saved(String, Result<PathBuf, String>),
@@ -244,6 +249,7 @@ fn serve(rx: &Receiver<ToEngine>, send: &dyn Fn(FromEngine)) {
     let mut wanted: VecDeque<Shot> = VecDeque::new();
     let mut pictures = VecDeque::new();
     let mut unread: VecDeque<usize> = VecDeque::new();
+    let mut covers: VecDeque<PathBuf> = VecDeque::new();
     let save = |open: &mut Option<Open>| {
         if let Some(o) = open.as_mut().filter(|o| o.unsaved) {
             let result = o.save();
@@ -253,7 +259,7 @@ fn serve(rx: &Receiver<ToEngine>, send: &dyn Fn(FromEngine)) {
 
     loop {
         let busy = !(wanted.is_empty() && pictures.is_empty() && unread.is_empty());
-        let idle = open.as_ref().is_none_or(|o| !busy && !o.unsaved);
+        let idle = covers.is_empty() && open.as_ref().is_none_or(|o| !busy && !o.unsaved);
         let msg = if idle {
             match rx.recv() {
                 Ok(m) => Some(m),
@@ -297,6 +303,10 @@ fn serve(rx: &Receiver<ToEngine>, send: &dyn Fn(FromEngine)) {
                 open = None;
                 wanted.clear();
                 unread.clear();
+                continue;
+            }
+            Some(ToEngine::Covers(paths)) => {
+                covers.extend(paths);
                 continue;
             }
             Some(ToEngine::Want(list)) => {
@@ -349,6 +359,16 @@ fn serve(rx: &Receiver<ToEngine>, send: &dyn Fn(FromEngine)) {
             None => {}
         }
 
+        // The book being read comes before the ones on the shelf.
+        if (open.is_none() || (!busy && !open.as_ref().is_some_and(|o| o.unsaved)))
+            && let Some(path) = covers.pop_front()
+        {
+            if let Some(picture) = cover(&path, &pdfium) {
+                send(FromEngine::Cover(path, picture));
+            }
+            continue;
+        }
+
         let Some(Open { key, pages, unsaved, .. }) = &open else {
             for (_, reply) in pictures.drain(..) {
                 let _ = reply.send(Err("The book was closed".into()));
@@ -369,6 +389,52 @@ fn serve(rx: &Receiver<ToEngine>, send: &dyn Fn(FromEngine)) {
             send(FromEngine::Text(key.clone(), page, read_text(doc, page).unwrap_or_default()));
         }
     }
+}
+
+/// Whether the first page of a PDF is a cover, not a page of text or a blank
+/// one: it has some colour, or is mostly not white.
+fn is_cover(page: &image::RgbaImage) -> bool {
+    let (mut colour, mut dark) = (0, 0);
+    for p in page.pixels() {
+        let (hi, lo) = (p[0].max(p[1]).max(p[2]), p[0].min(p[1]).min(p[2]));
+        colour += usize::from(hi - lo > 40);
+        dark += usize::from(hi < 225);
+    }
+    let all = page.pixels().len();
+    colour * 50 > all || dark * 3 > all
+}
+
+/// The front of a book, small: a PDF's first page if that is a cover, an
+/// EPUB's cover picture, or the picture itself. Text files have none.
+fn cover(path: &Path, pdfium: &OnceCell<Result<Pdfium, String>>) -> Option<Picture> {
+    // Twice the size it is shown at, for sharp screens.
+    const BOX: [u32; 2] = [320, 480];
+    let mut start = [0; 4];
+    std::fs::File::open(path).ok()?.read_exact(&mut start).ok()?;
+    let ext = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    let mut img = if start == *b"%PDF" || ext == "pdf" {
+        let pdfium = pdfium.get_or_init(load_pdfium).as_ref().ok()?;
+        let doc = pdfium.load_pdf_from_file(path, None).ok()?;
+        let size = doc.pages().page_size(0).ok()?;
+        let fit = BOX[1] as f32 * size.width().value / size.height().value.max(1.0);
+        draw(&Pages::Pdf(doc), 0, BOX[0].min(fit as u32).max(1)).ok().filter(is_cover)?
+    } else {
+        let bytes = match ext.as_str() {
+            "png" | "jpg" | "jpeg" | "webp" => std::fs::read(path).ok()?,
+            "epub" => epub::cover(&std::fs::read(path).ok()?)?,
+            _ => return None,
+        };
+        image::load_from_memory(&bytes).ok()?.thumbnail(BOX[0], BOX[1]).to_rgba8()
+    };
+    // Pictures are opaque, so what shows through is white.
+    for p in img.pixels_mut() {
+        let a = u32::from(p[3]);
+        for c in 0..3 {
+            p[c] = ((u32::from(p[c]) * a + 255 * (255 - a)) / 255) as u8;
+        }
+        p[3] = 255;
+    }
+    Some(Picture { width: img.width(), height: img.height(), rgba: img.into_raw() })
 }
 
 fn load_pdfium() -> Result<Pdfium, String> {
