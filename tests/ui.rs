@@ -4,8 +4,8 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, Entity, HeadlessAppContext, MouseButton, Pixels, Point, Window,
-    WindowBounds, WindowOptions, assets::AllAssets, point, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, Entity, HeadlessAppContext, InputEvent, Modifiers, ModifiersChangedEvent,
+    MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, Window, WindowBounds, WindowOptions, assets::AllAssets, point, px, size,
     test::{TestEventExt, TestQueryExt, TestWindowExt},
 };
 use txtpromto::{
@@ -16,6 +16,15 @@ use txtpromto::{
     data::Tables,
     state::{Dialog, Face, Loading, Mode, Phase, Settings, State},
     ui::{model::AppModel, shell::Shell, style},
+};
+
+/// Command on macOS.
+const CTRL: Modifiers = Modifiers {
+    control: !cfg!(target_os = "macos"),
+    platform: cfg!(target_os = "macos"),
+    alt: false,
+    shift: false,
+    function: false,
 };
 
 struct Ui {
@@ -186,6 +195,18 @@ impl Ui {
             window.pointer_up(to, MouseButton::Left, cx);
         });
         self.settle();
+    }
+
+    fn hold(&mut self, modifiers: Modifiers) {
+        let event = ModifiersChangedEvent { modifiers, capslock: Default::default() };
+        self.with(|window, cx| {
+            window.dispatch_event(event.to_platform_input(), cx);
+        });
+    }
+
+    fn lens(&mut self) -> bool {
+        let shell = self.shell.clone();
+        self.cx.update(|cx| shell.read(cx).reader.read(cx).lens_is_on())
     }
 
     fn selected(&mut self) -> String {
@@ -1239,4 +1260,191 @@ fn a_ready_update_shows_in_the_title_bar_and_settings() {
         assert!(ui.read(|s| matches!(s.upgrade.phase, Phase::Installing { .. })));
         assert!(!ui.shows("Restart to Update"));
     }
+}
+
+/// How much neighbouring pixels differ, from left to right, around a point.
+fn sharpness(img: &image::RgbaImage, x: u32, y: u32, half: u32) -> u64 {
+    let light = |x, y| i64::from(img.get_pixel(x, y)[1]);
+    let area = (y - half..y + half).flat_map(|y| (x - half..x + half).map(move |x| (x, y)));
+    area.map(|(x, y)| light(x, y).abs_diff(light(x + 1, y))).sum()
+}
+
+#[test]
+fn holding_ctrl_magnifies_here_and_blurs_the_rest() {
+    // Text that wraps, in several styles, and enough of it to fill the window.
+    let dir = std::env::temp_dir().join(format!("txtpromto-lens-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let words = "The moon pulls **hardest** on the water nearest to it, less on the *Earth itself*, and least on the water behind, so the far ocean is `left behind` and a second bulge appears there.";
+    let long = dir.join("long.md");
+    std::fs::write(&long, format!("# The Tidal Clock\n\n{}", format!("{words} {words}\n\n- {words}\n\n").repeat(4))).unwrap();
+    for (book, name, theme) in [("tides.pdf", "pdf", "daylight"), (long.to_str().unwrap(), "text", "dusk")] {
+        let mut ui = start(theme, |s, _| s.assistant_open = false);
+        ui.open(book);
+        let at = point(px(560.0), px(330.0));
+        ui.with(|window, cx| window.pointer_move(at, None, cx));
+        let before = ui.shot(&format!("lens-{name}-before"));
+
+        ui.hold(CTRL);
+        ui.frame();
+        assert!(!ui.lens(), "a shortcut does not flash it");
+        ui.settle();
+        ui.settle();
+        assert!(ui.lens());
+        let during = ui.shot(&format!("lens-{name}"));
+        let k = during.width() as f32 / 1280.0;
+        let sharp = |img, x: f32, y: f32| sharpness(img, (x * k) as u32, (y * k) as u32, (50.0 * k) as u32);
+        assert!(sharp(&during, 560.0, 330.0) > 2 * sharp(&during, 860.0, 487.0), "{book}: clear in the glass only");
+        assert!(3 * sharp(&during, 860.0, 487.0) < sharp(&before, 860.0, 487.0), "{book}: blurred outside");
+
+        // The glass goes where the pointer goes.
+        ui.with(|window, cx| window.pointer_move(point(px(860.0), px(487.0)), None, cx));
+        ui.settle();
+        let moved = ui.shot(&format!("lens-{name}-moved"));
+        assert!(sharp(&moved, 860.0, 487.0) > 2 * sharp(&moved, 560.0, 330.0), "{book}: it follows the pointer");
+
+        ui.with(|window, cx| window.pointer_move(at, None, cx));
+        ui.hold(Modifiers::none());
+        ui.settle();
+        assert!(!ui.lens());
+        assert_eq!(before, ui.shot(&format!("lens-{name}-after")), "{book}: nothing is left of it");
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn the_lens_waits_while_a_page_turns() {
+    for (book, name) in [("tides.pdf", "pdf"), ("tides.epub", "text")] {
+        let mut ui = start("dusk", |s, _| s.assistant_open = false);
+        ui.open(book);
+        ui.with(|window, cx| window.pointer_move(point(px(560.0), px(330.0)), None, cx));
+        let hold_turn = |ui: &mut Ui, at: Option<f32>| {
+            let shell = ui.shell.clone();
+            ui.cx.update(|cx| shell.read(cx).reader.clone().update(cx, |r, _| r.hold_turn = at));
+        };
+        let turning = |ui: &mut Ui| {
+            let shell = ui.shell.clone();
+            ui.cx.update(|cx| shell.read(cx).reader.read(cx).is_turning())
+        };
+        hold_turn(&mut ui, Some(0.5));
+        ui.act(Action::Cmd(Cmd::NextPage));
+        ui.settle();
+        assert!(turning(&mut ui));
+        // Not the right edge, where the scrollbar fades away meanwhile.
+        let page = |img: image::RgbaImage| {
+            let (w, h) = img.dimensions();
+            image::imageops::crop_imm(&img, 0, 0, w * 19 / 20, h).to_image()
+        };
+        let plain = page(ui.shot(&format!("lens-turn-{name}-plain")));
+        ui.hold(CTRL);
+        ui.settle();
+        ui.settle();
+        assert!(ui.lens() && turning(&mut ui));
+        assert!(plain == page(ui.shot(&format!("lens-turn-{name}-held"))), "{book}: the turn is shown as it is");
+
+        hold_turn(&mut ui, Some(1.0));
+        ui.settle();
+        assert!(!turning(&mut ui) && ui.lens());
+        let glass = page(ui.shot(&format!("lens-turn-{name}-after")));
+        ui.hold(Modifiers::none());
+        ui.settle();
+        assert!(glass != page(ui.shot(&format!("lens-turn-{name}-gone"))), "{book}: the glass came back after it");
+    }
+}
+
+#[test]
+fn a_shortcut_puts_the_lens_away() {
+    let mut ui = start("dusk", |_, _| {});
+    ui.open("tides.pdf");
+    ui.with(|window, cx| window.pointer_move(point(px(400.0), px(330.0)), None, cx));
+    ui.hold(CTRL);
+    ui.press("ctrl-j");
+    ui.settle();
+    assert!(!ui.lens(), "Ctrl is still down, but was meant for the shortcut");
+    ui.hold(Modifiers::none());
+    ui.hold(CTRL);
+    ui.settle();
+    ui.settle();
+    assert!(ui.lens());
+    ui.press("ctrl-j");
+    assert!(!ui.lens());
+}
+
+#[test]
+fn the_wheel_zooms_without_the_lens_and_moves_the_page_under_it() {
+    let mut ui = start("dusk", |_, _| {});
+    ui.open("tides.pdf");
+    let at = point(px(400.0), px(330.0));
+    ui.with(|window, cx| window.pointer_move(at, None, cx));
+    let wheel = |ui: &mut Ui| {
+        let delta = ScrollDelta::Pixels(point(px(0.0), px(-60.0)));
+        let event = ScrollEvent { position: at, delta, modifiers: CTRL, ..Default::default() };
+        ui.with(|window, cx| {
+            window.dispatch_event(event.to_platform_input(), cx);
+        });
+        ui.settle();
+        ui.settle();
+    };
+    let now = |ui: &mut Ui| {
+        let shell = ui.shell.clone();
+        let scale = ui.read(|s| s.book.as_ref().unwrap().scale);
+        (scale, ui.cx.update(|cx| shell.read(cx).reader.read(cx).place_of(0, [0.0; 4]).unwrap().top()))
+    };
+    let (scale, _) = now(&mut ui);
+    ui.hold(CTRL);
+    wheel(&mut ui);
+    let (smaller, top) = now(&mut ui);
+    assert!(smaller < scale, "Ctrl and the wheel still zoom");
+    assert!(!ui.lens(), "and do not bring up the lens");
+
+    ui.hold(Modifiers::none());
+    ui.hold(CTRL);
+    ui.settle();
+    ui.settle();
+    assert!(ui.lens());
+    wheel(&mut ui);
+    let (same, higher) = now(&mut ui);
+    assert!(ui.lens() && same == smaller && higher < top, "{same} {smaller} {higher:?} {top:?}");
+}
+
+#[test]
+fn the_update_popup_closes_by_hand_or_after_a_minute() {
+    let ready = || Action::Upgrade(Phase::Ready { version: "9.0.0".into(), file: "/x/setup".into() });
+    let (new, forgotten) = ("Hey, there's a new update", "Hey, don't forget to update");
+    for theme in ["midnight", "daylight"] {
+        let mut ui = start(theme, |_, _| {});
+        ui.act(ready());
+        assert!(ui.shows(new));
+        ui.shot(&format!("update-popup-new-{theme}"));
+        let popup = ui.with(|window, _| window.find_all_by_label(new)[0].bounds());
+        assert!(popup.right() < px(400.0) && popup.top() > px(600.0), "in the bottom left corner: {popup:?}");
+        ui.click("Close");
+        assert!(!ui.shows(new));
+
+        // The arrow stays, just left of the button for the look.
+        ui.shot(&format!("update-popup-closed-{theme}"));
+        let (arrow, look) = ui.with(|window, _| {
+            let at = |name| window.find_all_by_label(name)[0].bounds();
+            (at("Restart to Update"), at("Light and look"))
+        });
+        let gap = look.left() - arrow.right();
+        assert!(gap >= px(0.0) && gap < px(12.0), "beside it: {arrow:?} {look:?}");
+
+        ui.act(Action::UpdateDue);
+        assert!(ui.shows(forgotten));
+        ui.shot(&format!("update-popup-forgotten-{theme}"));
+        ui.cx.advance_clock(Duration::from_secs(55));
+        ui.settle();
+        assert!(ui.shows(forgotten));
+        ui.cx.advance_clock(Duration::from_secs(6));
+        ui.settle();
+        assert!(!ui.shows(forgotten));
+    }
+
+    // In a narrow window a notice does not cover it.
+    let mut ui = start_sized("daylight", 700.0, 600.0, |_, _| {});
+    ui.act(ready());
+    ui.act(Action::Notice("Something else happened.".into()));
+    ui.shot("update-popup-narrow");
+    ui.click("Close");
+    assert!(!ui.shows(new));
 }

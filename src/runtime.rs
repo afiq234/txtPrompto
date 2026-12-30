@@ -230,6 +230,8 @@ impl Runtime {
             }
             Effect::SaveSettings => save_settings(&state.settings),
             Effect::SaveMemory => save_memory(state),
+            // The model keeps the time, as it has a clock that tests can move.
+            Effect::NudgeTimeout => {}
             Effect::ReadBacklight => {
                 let bus = self.bus.clone();
                 std::thread::spawn(move || bus.send(Action::BacklightWas(light::backlight())));
