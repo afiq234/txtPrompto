@@ -1,7 +1,7 @@
 //! The whole application as plain data.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
     sync::Arc,
 };
@@ -40,6 +40,17 @@ pub enum Tab {
     Search,
 }
 
+/// Which way a page goes over when it turns like paper.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PageTurn {
+    /// Across, toward the spine, as in a book.
+    #[default]
+    Sideways,
+    /// From the bottom up, as in a pad bound along its top.
+    Upward,
+}
+
 /// What to show while something takes its time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -51,6 +62,10 @@ pub enum Loading {
     Spinner,
     /// The same fox, holding still.
     Still,
+    /// The fox with an open book, turning page after page.
+    Reading,
+    /// The fox curling up to sleep, and waking again.
+    Sleeping,
 }
 
 /// What decides between the light theme and the dark one.
@@ -236,6 +251,8 @@ pub struct OpenBook {
     pub face: Face,
     pub selection: Option<Selection>,
     pub transcripts: BTreeMap<usize, Transcript>,
+    /// Pages marked to come back to.
+    pub bookmarks: BTreeSet<usize>,
 }
 
 impl OpenBook {
@@ -336,6 +353,7 @@ impl OpenBook {
             locked: chat.locked,
             updated: chat.updated,
             past: chat.past.clone(),
+            bookmarks: self.bookmarks.iter().copied().collect(),
         }
     }
 }
@@ -359,6 +377,8 @@ pub struct BookMemory {
     pub updated: u64,
     /// The other sessions about this book.
     pub past: Vec<Session>,
+    /// Pages marked to come back to.
+    pub bookmarks: Vec<usize>,
 }
 
 /// A conversation that is not open now, but can be opened again.
@@ -494,6 +514,10 @@ pub struct Settings {
     pub two_pages: bool,
     /// Turn pages like paper instead of changing them at once.
     pub page_flip: bool,
+    /// Which way it turns.
+    pub page_turn: PageTurn,
+    /// How big the bookmark on a page is drawn, 1 being the usual size.
+    pub bookmark_size: f32,
     pub language: String,
     pub assistant_open: bool,
     pub sidebar_open: bool,
@@ -534,6 +558,8 @@ impl Default for Settings {
             font_size: 18.0,
             two_pages: false,
             page_flip: true,
+            page_turn: PageTurn::Sideways,
+            bookmark_size: 1.0,
             language: "English".into(),
             assistant_open: true,
             sidebar_open: false,

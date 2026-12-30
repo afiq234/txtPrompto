@@ -42,7 +42,7 @@ use crate::{
         edit::Family,
         engine::{Shot, Tint},
     },
-    state::{FormFor, Selection, Spot, Zoom},
+    state::{FormFor, PageTurn, Selection, Spot, Zoom},
 };
 
 /// No picture wider than this, whatever the zoom, to bound memory.
@@ -53,6 +53,14 @@ const COLUMN: f32 = 700.0;
 const SHEET: f32 = 44.0;
 /// Pages drawn sooner than this need no animation.
 const PATIENCE: Duration = Duration::from_millis(250);
+/// A click waits this long to be sure it is not the first of a double-click.
+const TAP_WAIT: Duration = Duration::from_millis(260);
+/// The bookmark drawn in the chip on a bookmarked page.
+const MARK_ICON: &[u8] = include_bytes!("../../../assets/bookmark/bookmark.svg");
+/// Space between the chip and the corner of the page.
+const CHIP_INSET: f32 = 12.0;
+/// How long a new chip takes to settle in.
+const CHIP_IN: Duration = Duration::from_millis(320);
 
 pub struct Reader {
     model: Entity<AppModel>,
@@ -81,6 +89,17 @@ pub struct Reader {
     turn: Option<Turn>,
     /// Stop a turn part of the way, for the tests.
     pub hold_turn: Option<f32>,
+    /// Counts presses, so that a click waiting to turn the page knows if
+    /// another came after it, as in a double-click.
+    taps: usize,
+    /// When the last click that could turn the page came.
+    tapped: Option<Instant>,
+    /// The bookmarks as last drawn, and of which book, to see one being added.
+    marks_seen: (String, std::collections::BTreeSet<usize>),
+    /// The page whose chip is coming in, and since when.
+    chip_in: Option<(usize, Instant)>,
+    /// Where each bookmark chip was last drawn, so that a click takes it off.
+    chip_spots: Vec<(Bounds<Pixels>, usize)>,
 
     /// Top left of the content on screen, as last drawn.
     origin: Point<Pixels>,
@@ -116,6 +135,9 @@ struct Scene {
     /// Paint the laid-out text at this place.
     text: Option<Point<Pixels>>,
     cursor: Option<Hitbox>,
+    /// Chips on bookmarked pages: the top right corner of each, its page, and
+    /// how far it has come in, from 0 to 1.
+    chips: Vec<(Point<Pixels>, usize, f32)>,
     /// Blurred, as only what is in the lens is to be read.
     soft: bool,
 }
@@ -172,6 +194,11 @@ impl Reader {
             place: None,
             turn: None,
             hold_turn: None,
+            taps: 0,
+            tapped: None,
+            marks_seen: Default::default(),
+            chip_in: None,
+            chip_spots: Vec::new(),
             origin: Point::default(),
             view: Bounds::default(),
             press: None,
@@ -226,6 +253,13 @@ impl Reader {
     // The pointer: drag to select, double-click for a word, click to clear
 
     fn pressed(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.taps += 1;
+        // A click on a bookmark takes it off, and does nothing else.
+        if let Some(&(_, page)) = self.chip_spots.iter().find(|(z, _)| z.contains(&e.position)) {
+            self.press = None;
+            act(&self.model, Action::RemoveBookmark(page), cx);
+            return;
+        }
         let edit = self.model.read(cx).state.book.as_ref().map(|b| (b.edit.form.is_some(), b.edit.placing));
         match edit {
             // The text being changed stays chosen until the form is done.
@@ -297,9 +331,42 @@ impl Reader {
             Some(_) if self.model.read(cx).state.book.as_ref().is_some_and(|b| b.selection.is_some()) => {
                 self.select(None, cx);
             }
-            _ => {}
+            Some(p) => {
+                let at = p.at;
+                self.tap(at, cx);
+            }
+            None => {}
         }
         self.press = None;
+    }
+
+    /// When pages turn like paper, a click on the right half of the view goes to
+    /// the next page, and on the left half to the one before, as in a book.
+    /// Turning upward, a click does nothing: the pages go on by scrolling.
+    /// Dragging still chooses text, and a double-click a word.
+    fn tap(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let set = &self.model.read(cx).state.settings;
+        if !set.page_flip || set.page_turn == PageTurn::Upward {
+            return;
+        }
+        let forward = at.x >= self.view.center().x;
+        // A second click soon after the first is a double-click, and turns nothing.
+        let now = Instant::now();
+        if self.tapped.take().is_some_and(|t| now - t < TAP_WAIT) {
+            return;
+        }
+        self.tapped = Some(now);
+        let tap = self.taps;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TAP_WAIT).await;
+            this.update(cx, |this, cx| {
+                if this.taps == tap && this.press.is_none() {
+                    act(&this.model, Action::Cmd(if forward { Cmd::NextPage } else { Cmd::PrevPage }), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn select(&self, selection: Option<Selection>, cx: &mut Context<Self>) {
@@ -317,8 +384,10 @@ impl Reader {
     /// Leave what is on screen by turning the page.
     fn start_turn(&mut self, forward: bool, cx: &mut Context<Self>) {
         self.end_turn();
-        if self.model.read(cx).state.settings.page_flip {
-            self.turn = self.still.clone().map(|old| Turn::new(old, forward));
+        let set = &self.model.read(cx).state.settings;
+        if set.page_flip {
+            let upward = set.page_turn == PageTurn::Upward;
+            self.turn = self.still.clone().map(|old| Turn::new(old, forward, upward));
             // It ends even if the window draws no frames meanwhile.
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(turn::TIME).await;
@@ -358,6 +427,8 @@ impl Reader {
         let stack = Stack::new(&b.info.sizes, b.page, b.zoom, [f32::from(view.width), f32::from(view.height)], across);
         let (seen, had_room) = (b.scale, b.room_for_two);
         let last = b.info.sizes.len() - 1;
+        // Turning sideways, the pages go only one way: scrolling stays on the page.
+        let lock = (s.settings.page_flip && s.settings.page_turn == PageTurn::Sideways).then_some(b.page.min(last));
         let to = if let Some(page) = self.jump.take().map(|p| p.min(last)) {
             let [from, to] = [self.place.replace(page).unwrap_or(page), page].map(|p| stack.first_of_row(p));
             if from != to {
@@ -377,6 +448,18 @@ impl Reader {
             // Keep the middle of the page in the middle when it is wider.
             let x = (stack.width - f32::from(view.width)).max(0.0) / 2.0;
             self.scroll.set_offset(point(px(-x), px(-y.max(0.0))));
+        }
+        if let Some(page) = lock {
+            let first = stack.first_of_row(page);
+            let next = first + stack.across;
+            let top = (stack.top(first) - GAP).max(0.0);
+            let bottom = if next <= last { stack.top(next) } else { stack.height };
+            let high = (bottom - f32::from(view.height)).max(top);
+            let now = self.scroll.offset();
+            let y = -f32::from(now.y);
+            if y < top - 0.5 || y > high + 0.5 {
+                self.scroll.set_offset(point(now.x, px(-y.clamp(top, high))));
+            }
         }
         if (stack.scale - seen).abs() > 0.0005 {
             self.later(Action::ScaleSeen(stack.scale), cx);
@@ -418,6 +501,7 @@ impl Reader {
             Shot { page, width: width.clamp(1, MAX_PIXELS), tint, rev: b.edit.shown }
         };
         self.notes.clear();
+        watch_marks(&mut self.marks_seen, &mut self.chip_in, b);
         for page in first..=last {
             let [x, y, w, h] = stack.place(page).map(px);
             let rect = Bounds::new(bounds.origin + point(x, y), size(w, h));
@@ -432,6 +516,10 @@ impl Reader {
                 scene.pages.push(page);
             }
             scene.frames.push((rect, hsla(t.border)));
+            if b.bookmarks.contains(&page) {
+                let inset = px(CHIP_INSET);
+                scene.chips.push((point(rect.right() - inset, rect.top() + inset), page, self.chip_shown(page)));
+            }
             let Some(text) = &b.texts[page] else { continue };
             let on_screen = |z: [f32; 4]| {
                 let [l, t, r, b] = z.map(|v| px(v * stack.scale));
@@ -596,6 +684,13 @@ impl Reader {
         } else {
             self.view
         };
+        watch_marks(&mut self.marks_seen, &mut self.chip_in, b);
+        if b.bookmarks.contains(&b.page) {
+            // On a sheet, in its corner; else just beside the top of the text.
+            let at = if sheet { page.top_right() } else { bounds.top_right() + point(px(150.0), px(0.0)) };
+            let at = point(at.x.min(self.view.right()) - px(CHIP_INSET), at.y + px(CHIP_INSET));
+            scene.chips.push((at, b.page, self.chip_shown(b.page)));
+        }
         self.still = Some(Still {
             view: self.view,
             backdrop: hsla(s.backdrop().bg),
@@ -608,6 +703,14 @@ impl Reader {
             paired: false,
         });
         scene
+    }
+
+    /// How far a page's chip has come in, from 0 to 1.
+    fn chip_shown(&self, page: usize) -> f32 {
+        match self.chip_in {
+            Some((p, since)) if p == page => (since.elapsed().as_secs_f32() / CHIP_IN.as_secs_f32()).min(1.0),
+            _ => 1.0,
+        }
     }
 
     /// Show a text pointer over text.
@@ -647,6 +750,20 @@ impl Reader {
             self.paint_soft_text(origin, window, cx);
         } else if let (Some(origin), Some(flow)) = (scene.text, &self.flow) {
             flow.paint(origin, self.view, window, cx);
+        }
+        self.chip_spots.clear();
+        if !scene.chips.is_empty() {
+            let s = &self.model.read(cx).state;
+            let look = ChipLook::new(s, cx);
+            for (at, page, shown) in &scene.chips {
+                let spot = paint_chip(*at, *page, *shown, &look, window, cx);
+                let hand = window.insert_hitbox(spot, HitboxBehavior::Normal);
+                window.set_cursor_style(CursorStyle::PointingHand, &hand);
+                self.chip_spots.push((spot, *page));
+            }
+        }
+        if self.chip_in.is_some_and(|(_, since)| since.elapsed() < CHIP_IN) {
+            window.request_animation_frame();
         }
         if let Some(over) = &scene.cursor {
             let placing = self.model.read(cx).state.book.as_ref().is_some_and(|b| b.edit.placing);
@@ -757,6 +874,9 @@ impl Reader {
                     let turned = f32::from(e.delta.pixel_delta(px(20.0)).y);
                     this.zoom_by((turned * 0.004).exp(), cx);
                     cx.stop_propagation();
+                } else {
+                    // Drawn again, so that scrolling sideways-turned pages stays on the page.
+                    cx.notify();
                 }
             }))
             .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| this.zoom_by(1.0 + e.delta, cx)))
@@ -1097,6 +1217,11 @@ impl Reader {
         self.pictures.get(&page).map(|(shot, _)| shot.rev)
     }
 
+    /// Where the bookmarks on screen were last drawn.
+    pub fn bookmark_spots(&self) -> Vec<Bounds<Pixels>> {
+        self.chip_spots.iter().map(|(z, _)| *z).collect()
+    }
+
     /// A page is on its way over.
     pub fn is_turning(&self) -> bool {
         self.turn.is_some()
@@ -1109,5 +1234,98 @@ impl Reader {
     /// The paper behind the words, as drawn.
     pub fn paper(&self, cx: &App) -> Rgb {
         self.model.read(cx).state.theme().paper
+    }
+}
+
+/// The colours and type of the bookmark chip, from the theme.
+struct ChipLook {
+    glass: Hsla,
+    edge: Hsla,
+    text: Hsla,
+    icon: Hsla,
+    font: Font,
+    /// How big, 1 being the usual size.
+    scale: f32,
+}
+
+impl ChipLook {
+    fn new(s: &crate::state::State, cx: &App) -> Self {
+        let t = s.theme();
+        Self {
+            glass: hsla(t.raised),
+            edge: hsla(t.border),
+            text: hsla(t.text),
+            icon: hsla(t.accent),
+            font: font(style::font_named(&s.settings.ui_font, cx)),
+            scale: s.settings.bookmark_size.clamp(0.6, 2.0),
+        }
+    }
+}
+
+/// A small frosted pill with a bookmark and the page number, its top right
+/// corner at `corner`. Coming in, it fades in and drops into place. Gives
+/// where it is.
+fn paint_chip(
+    corner: Point<Pixels>,
+    page: usize,
+    shown: f32,
+    look: &ChipLook,
+    window: &mut Window,
+    cx: &mut App,
+) -> Bounds<Pixels> {
+    let k = 1.0 - (1.0 - shown.clamp(0.0, 1.0)).powi(3);
+    let z = look.scale;
+    let (height, icon, pad, gap) = (px(26.0 * z), px(12.0 * z), px(10.0 * z), px(6.0 * z));
+    let run = TextRun {
+        len: 0,
+        font: Font { weight: FontWeight::SEMIBOLD, ..look.font.clone() },
+        color: look.text.opacity(k),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let label = format!("Page {}", page + 1);
+    let run = TextRun { len: label.len(), ..run };
+    let line = window.text_system().shape_line(label.into(), px(12.0 * z), &[run], None);
+    let width = pad + icon + gap + line.width() + pad;
+    let top = corner.y - px(6.0 * (1.0 - k));
+    let chip = Bounds::new(point(corner.x - width, top), size(width, height));
+    let round = Corners::all(height / 2.0);
+    window.paint_drop_shadows(
+        chip,
+        round,
+        &[BoxShadow {
+            color: black().opacity(0.16 * k),
+            offset: point(px(0.0), px(4.0)),
+            blur_radius: px(14.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }],
+    );
+    // Glass: the panel colour, partly clear, lighter along its top.
+    window.paint_quad(gpui_kit::fill(chip, look.glass.opacity(0.78 * k)).corner_radii(round));
+    let sheen = linear_gradient(180.0, linear_color_stop(white().opacity(0.14 * k), 0.0), linear_color_stop(white().opacity(0.0), 0.6));
+    window.paint_quad(gpui_kit::fill(chip, sheen).corner_radii(round));
+    window.paint_quad(outline(chip, look.edge.opacity(0.9 * k), BorderStyle::Solid).corner_radii(round));
+    let mark = Bounds::new(point(chip.left() + pad, chip.center().y - icon / 2.0), size(icon, icon));
+    window.paint_svg(mark, "bookmark/bookmark.svg".into(), Some(MARK_ICON), TransformationMatrix::unit(), look.icon.opacity(k), cx).ok();
+    let at = point(mark.right() + gap, chip.top());
+    line.paint(at, height, TextAlign::Left, None, window, cx).ok();
+    chip
+}
+
+/// Notice a bookmark just added, so that its chip comes in gently.
+fn watch_marks(
+    seen: &mut (String, std::collections::BTreeSet<usize>),
+    pop: &mut Option<(usize, Instant)>,
+    b: &crate::state::OpenBook,
+) {
+    if seen.0 == b.info.key
+        && let Some(&page) = b.bookmarks.difference(&seen.1).next()
+    {
+        *pop = Some((page, Instant::now()));
+    }
+    if seen.0 != b.info.key || seen.1 != b.bookmarks {
+        *seen = (b.info.key.clone(), b.bookmarks.clone());
     }
 }

@@ -15,7 +15,7 @@ use crate::{
     light,
     news::news,
     state::{
-        Chat, Dialog, Editing, Face, Form, FormFor, Hit, MARK_COLORS, Message, Mode, Nudge, OpenBook, Phase, Queue, Recent, Role,
+        Chat, Dialog, Editing, Face, Form, FormFor, Hit, MARK_COLORS, Message, Mode, Nudge, OpenBook, PageTurn, Phase, Queue, Recent, Role,
         Selection, Settings, State, Tab, Transcript, Zoom,
     },
 };
@@ -83,6 +83,7 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
                         face: Face::Pages,
                         selection: None,
                         transcripts,
+                        bookmarks: memory.bookmarks.into_iter().filter(|p| *p < pages).collect(),
                     });
                     fx.push(Effect::SaveSettings);
                 }
@@ -105,6 +106,13 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
             }
         }
         Action::GoTo(page) => go_to(s, page),
+        Action::RemoveBookmark(page) => {
+            if let Some(b) = &mut s.book
+                && b.bookmarks.remove(&page)
+            {
+                fx.push(Effect::SaveMemory);
+            }
+        }
         Action::PageSeen(page) => {
             if let Some(b) = &mut s.book {
                 b.page = page;
@@ -558,6 +566,29 @@ fn command(s: &mut State, cmd: Cmd, fx: &mut Vec<Effect>) {
             if s.settings.two_pages && !b.room_for_two {
                 s.notice = Some("Two pages need more room. Widen the window or close a side panel.".into());
             }
+            fx.push(Effect::SaveSettings);
+        }
+        Cmd::ToggleBookmark => {
+            let Some(b) = &mut s.book else { return };
+            if !b.bookmarks.remove(&b.page) {
+                b.bookmarks.insert(b.page);
+            }
+            fx.push(Effect::SaveMemory);
+        }
+        Cmd::NextBookmark => {
+            let Some(b) = &s.book else { return };
+            // After the last, round to the first again.
+            let next = b.bookmarks.range(b.page + 1..).next().or_else(|| b.bookmarks.first());
+            if let Some(&page) = next {
+                go_to(s, page);
+            }
+        }
+        Cmd::TurnSideways | Cmd::TurnUpward => {
+            let way = if cmd == Cmd::TurnSideways { PageTurn::Sideways } else { PageTurn::Upward };
+            // Choosing it again switches turning off, as a ticked entry would.
+            let again = s.settings.page_flip && s.settings.page_turn == way;
+            s.settings.page_flip = !again;
+            s.settings.page_turn = way;
             fx.push(Effect::SaveSettings);
         }
         Cmd::ToggleAssistant => {
@@ -1134,6 +1165,7 @@ fn prefer(s: &mut State, choice: Preference, fx: &mut Vec<Effect>) {
         Preference::LineHeight(v) => set.line_height = v.clamp(1.2, 2.2),
         Preference::RestoreLast(on) => set.restore_last = on,
         Preference::PageFlip(on) => set.page_flip = on,
+        Preference::BookmarkSize(k) => set.bookmark_size = k.clamp(0.6, 2.0),
         Preference::AutoUpdate(on) => set.auto_update = on,
         Preference::DevelopmentBuilds(on) => {
             set.development_builds = on;

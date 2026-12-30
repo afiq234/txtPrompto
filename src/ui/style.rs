@@ -94,5 +94,7 @@ pub fn motion(loading: Loading) -> Motion {
         Loading::Fox => Motion::Fox,
         Loading::Spinner => Motion::Spinner,
         Loading::Still => Motion::Still,
+        Loading::Reading => Motion::Reading,
+        Loading::Sleeping => Motion::Sleeping,
     }
 }

@@ -6,6 +6,8 @@
 "ctrl+," = "settings"
 "ctrl+shift+p" = "command-palette"
 "ctrl+g" = "go-to-page"
+"ctrl+d" = "toggle-bookmark"
+"ctrl+shift+d" = "next-bookmark"
 "ctrl+a" = "select-page"
 "ctrl+f" = "find"
 "ctrl+b" = "toggle-sidebar"

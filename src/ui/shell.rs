@@ -1,5 +1,7 @@
 //! The window: which parts show, how wide they are, and where keys go.
 
+use std::{sync::Arc, time::Duration};
+
 use gpui_kit::{component::{button::ButtonVariants, command::CommandState}, prelude::*, *};
 use promto_kit::{ActivePalette, Popup, Toast, chip, modal, split, veil};
 
@@ -30,6 +32,10 @@ const ROOM_FOR_BOTH: Pixels = px(860.0);
 const ROOM_FOR_POPUP: Pixels = px(1140.0);
 const SIDEBAR: &str = "sidebar-edge";
 const ASSISTANT: &str = "assistant-edge";
+/// How long the icon plays when the app opens, before the first page shows.
+const LAUNCH: Duration = Duration::from_secs(6);
+/// The last part of it, when the icon fades away.
+const LAUNCH_FADE: f32 = 0.08;
 
 pub struct Shell {
     model: Entity<AppModel>,
@@ -49,6 +55,8 @@ pub struct Shell {
     assistant_width: Pixels,
     /// The sidebar was showing last time.
     had_sidebar: Option<bool>,
+    /// The icon playing over everything while the app opens.
+    launch: Option<Arc<Image>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -94,11 +102,30 @@ impl Shell {
             sidebar_width: px(260.0),
             assistant_width: px(390.0),
             had_sidebar: None,
+            launch: None,
             _subscriptions: subscriptions,
         };
         this.appearance(window, cx);
         style::palette(&this.model.read(cx).state, cx).apply(cx);
         this
+    }
+
+    /// Play the icon over the window for a few seconds, then show what is behind it.
+    pub fn show_launch(&mut self, cx: &mut Context<Self>) {
+        let bytes = include_bytes!("../../assets/launch/launch.webp").to_vec();
+        self.launch = Some(Arc::new(Image::from_bytes(ImageFormat::Webp, bytes)));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LAUNCH).await;
+            this.update(cx, |this, cx| {
+                // Its frames are large: let them go once it has played.
+                if let Some(image) = this.launch.take() {
+                    image.remove_asset(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Tell the state whether the desktop is dark.
@@ -339,5 +366,24 @@ impl Render for Shell {
             .children(notice)
             .when(amber > 0.0, |el| el.child(veil(style::hsla(AMBER).opacity(amber))))
             .when(dim > 0.0, |el| el.child(veil(style::hsla(Rgb(0, 0, 0)).opacity(dim))))
+            .when_some(self.launch.clone(), |el, image| el.child(launch_screen(image, p.bg)))
     }
+}
+
+/// The icon playing in the middle of an empty window, fading away at the end.
+fn launch_screen(image: Arc<Image>, bg: Hsla) -> impl IntoElement {
+    div()
+        .id("launch")
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        // Without an id the image keeps no state, and never leaves its first frame.
+        .child(img(ImageSource::Image(image)).size(px(260.0)).id("launch-icon"))
+        .with_animation("launch-fade", Animation::new(LAUNCH), |el, t| {
+            el.opacity(((1.0 - t) / LAUNCH_FADE).min(1.0))
+        })
 }

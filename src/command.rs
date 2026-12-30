@@ -5,7 +5,7 @@ use crate::{
     action::Cmd,
     data::Tables,
     doc::Kind,
-    state::{Face, Phase, State, Zoom},
+    state::{Face, PageTurn, Phase, State, Zoom},
 };
 
 impl Cmd {
@@ -44,11 +44,15 @@ impl Cmd {
         Self::FitWidth,
         Self::FitPage,
         Self::TwoPages,
+        Self::TurnSideways,
+        Self::TurnUpward,
         Self::PrevPage,
         Self::NextPage,
         Self::FirstPage,
         Self::LastPage,
         Self::GoToPage,
+        Self::ToggleBookmark,
+        Self::NextBookmark,
         Self::FocusComposer,
         Self::NewChat,
         Self::StopAnswer,
@@ -79,11 +83,15 @@ impl Cmd {
             Self::FirstPage => "First Page",
             Self::LastPage => "Last Page",
             Self::GoToPage => "Go to Page…",
+            Self::ToggleBookmark => "Bookmark This Page",
+            Self::NextBookmark => "Next Bookmark",
             Self::ZoomIn => "Zoom In",
             Self::ZoomOut => "Zoom Out",
             Self::FitWidth => "Fit Width",
             Self::FitPage => "Fit Whole Page",
             Self::TwoPages => "Two Pages",
+            Self::TurnSideways => "Turn Pages Sideways",
+            Self::TurnUpward => "Turn Pages Upward",
             Self::ToggleAssistant => "Assistant Panel",
             Self::WidenAssistant => "Wide Assistant",
             Self::ToggleSidebar => "Contents and Search",
@@ -138,7 +146,9 @@ impl Cmd {
             | Self::Find
             | Self::ToggleSidebar
             | Self::Roadmap
-            | Self::SelectPage => book.is_some(),
+            | Self::SelectPage
+            | Self::ToggleBookmark => book.is_some(),
+            Self::NextBookmark => book.is_some_and(|b| !b.bookmarks.is_empty()),
             Self::NextPage => s.next_page().is_some(),
             Self::PrevPage => s.prev_page().is_some(),
             Self::LastPage => book.is_some_and(|b| b.page + 1 < b.info.len()),
@@ -181,6 +191,9 @@ impl Cmd {
             Self::FitWidth => book.is_some_and(|b| !b.is_flowing() && b.zoom == Zoom::Width),
             Self::FitPage => book.is_some_and(|b| !b.is_flowing() && b.zoom == Zoom::Page),
             Self::TwoPages => book.is_some_and(|b| !b.is_flowing()) && s.settings.two_pages,
+            Self::ToggleBookmark => book.is_some_and(|b| b.bookmarks.contains(&b.page)),
+            Self::TurnSideways => s.settings.page_flip && s.settings.page_turn == PageTurn::Sideways,
+            Self::TurnUpward => s.settings.page_flip && s.settings.page_turn == PageTurn::Upward,
             _ => false,
         }
     }
