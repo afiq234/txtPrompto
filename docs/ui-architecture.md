@@ -97,6 +97,10 @@ To use them elsewhere, depend on `promto-kit`, build a `Palette`, and `apply` it
 | The model, the text, saved maps | `src/ui/roadmap.rs` | `cargo test --test ui roadmap` |
 | Side by side, tabs, dragging them | `src/ui/panes.rs` | `cargo test --test ui tabs` |
 
+The model picker is `src/ui/picker.rs`. What it lists comes from each provider's `probe` in
+`src/ai`, and from `providers.toml` until that has answered. The marks in `assets/providers` are from
+[Simple Icons](https://simpleicons.org) (CC0) and belong to their owners.
+
 "Copy as Mermaid" in the app gives the text of a map, to save as `map.mmd` and look at in the demo.
 
 ## What the separation buys

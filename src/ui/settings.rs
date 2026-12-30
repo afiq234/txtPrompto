@@ -19,6 +19,7 @@ use super::{
     dialogs,
     look::{light_now, percent},
     model::{AppModel, act, on_click},
+    picker::effort_name,
     style::{Fonts, font_named, hsla, rgb},
 };
 use crate::{
@@ -517,12 +518,15 @@ impl SettingsView {
             .choice(providers, |s| s.provider().id.clone(), |id| Some(Action::SetProvider(id)))
             .default_value(Settings::default().provider);
         let models = std::iter::once((String::new(), "Default".to_owned()));
-        let models = models.chain(s.models().into_iter().map(|m| (m.clone(), m))).collect();
+        let models = models.chain(s.models().into_iter().map(|m| (m.id, m.name))).collect();
         let model = self.choice(
             models,
             |s| s.settings.models.get(&s.provider().id).cloned().unwrap_or_default(),
             |id| Some(Action::SetModel(id)),
         );
+        let levels = s.current_model().map_or_else(|| s.provider().efforts.clone(), |m| m.efforts);
+        let levels: Vec<_> = levels.into_iter().map(|l| (l.clone(), effort_name(&l))).collect();
+        let effort = (!levels.is_empty()).then(|| self.choice(levels, State::effort, |id| Some(Action::SetEffort(id))));
         let state = match s.status.get(&s.provider().id) {
             None => "Checking whether it is ready.".to_owned(),
             Some(st) if !st.ready => st.detail.clone(),
@@ -533,6 +537,7 @@ impl SettingsView {
             SettingGroup::new()
                 .item(SettingItem::new("Provider", provider))
                 .item(SettingItem::new("Model", model))
+                .items(effort.map(|e| SettingItem::new("Reasoning", e)))
                 .item(SettingItem::render(move |_, _, cx| {
                     div().text_color(cx.palette().muted).child(state.clone())
                 })),

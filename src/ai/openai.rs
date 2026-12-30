@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::{Cancel, Request, base64, http};
+use super::{Cancel, Model, Request, base64, http};
 use crate::data::Provider;
 
 pub fn run(req: &Request, cancel: &Cancel, text: &mut dyn FnMut(&str)) -> Result<(), String> {
@@ -48,10 +48,14 @@ fn body(req: &Request) -> Value {
         ));
         messages.push(json!({"role": role, "content": content}));
     }
-    json!({"model": req.model, "stream": true, "messages": messages})
+    let mut body = json!({"model": req.model, "stream": true, "messages": messages});
+    if !req.effort.is_empty() {
+        body["reasoning_effort"] = json!(req.effort);
+    }
+    body
 }
 
-pub fn probe(p: &Provider) -> Result<Vec<String>, String> {
+pub fn probe(p: &Provider) -> Result<Vec<Model>, String> {
     let key = http::key(p);
     if !p.key_env.is_empty() && key.is_none() {
         return Err("No API key found".into());
@@ -71,11 +75,11 @@ pub fn probe(p: &Provider) -> Result<Vec<String>, String> {
         return Err(http::explain(status, &text));
     }
     let list: Value = serde_json::from_str(&text).map_err(|_| "Unexpected reply from the server")?;
-    let models: Vec<String> = list["data"]
+    let models: Vec<Model> = list["data"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|m| m["id"].as_str().map(str::to_owned))
+        .filter_map(|m| m["id"].as_str().map(|id| Model::known(p, id)))
         .collect();
     if models.is_empty() { Err("No models installed".into()) } else { Ok(models) }
 }

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::{Cancel, Request, base64, process::Agent};
+use super::{Cancel, Model, Request, base64, process::Agent};
 use crate::data::Provider;
 
 const QUICK: Duration = Duration::from_secs(30);
@@ -75,8 +75,12 @@ pub fn run(req: &Request, cancel: &Cancel, text: &mut dyn FnMut(&str)) -> Result
         .map(|i| json!({"type": "image", "url": format!("data:image/jpeg;base64,{}", base64(i))}))
         .collect();
     input.push(json!({"type": "text", "text": req.flattened()}));
+    let mut start = json!({"threadId": started["thread"]["id"], "input": input});
+    if !req.effort.is_empty() {
+        start["effort"] = json!(req.effort);
+    }
     let turn = agent
-        .request("turn/start", json!({"threadId": started["thread"]["id"], "input": input}))?;
+        .request("turn/start", start)?;
 
     let mut spoke = false;
     let mut item = Value::Null;
@@ -120,21 +124,46 @@ fn with_setup(e: String, p: &Provider) -> String {
     if e == "Stopped" { e } else { format!("{e}. {}", p.setup) }
 }
 
-pub fn probe(p: &Provider) -> Result<Vec<String>, String> {
+pub fn probe(p: &Provider) -> Result<Vec<Model>, String> {
     let cancel = Cancel::default();
     let mut agent = connect(p, &cancel)?;
     let list = agent.call("model/list", json!({}), &cancel, QUICK, &mut |_| {})?;
-    let rows = list["data"].as_array().cloned().unwrap_or_default();
-    Ok(rows
-        .iter()
-        .filter(|m| m["hidden"] != true)
-        .filter_map(|m| m["model"].as_str().map(str::to_owned))
-        .collect())
+    Ok(parse(&list["data"]))
+}
+
+fn parse(models: &Value) -> Vec<Model> {
+    let rows = models.as_array().into_iter().flatten().filter(|m| m["hidden"] != true);
+    rows.filter_map(|m| {
+        let id = m["model"].as_str()?;
+        let levels = m["supportedReasoningEfforts"].as_array().into_iter().flatten();
+        Some(Model {
+            id: id.into(),
+            name: m["displayName"].as_str().filter(|n| !n.is_empty()).unwrap_or(id).into(),
+            efforts: levels.filter_map(|l| l["reasoningEffort"].as_str().map(str::to_owned)).collect(),
+            effort: m["defaultReasoningEffort"].as_str().unwrap_or_default().into(),
+            standard: m["isDefault"] == true,
+            more: false,
+        })
+    })
+    .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::unknown_setting;
+    use super::*;
+
+    #[test]
+    fn the_models_codex_lists() {
+        let made = parse(&json!([
+            {"model": "gpt-a", "displayName": "GPT-A", "isDefault": true, "defaultReasoningEffort": "medium",
+             "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "medium"}]},
+            {"model": "gpt-b"},
+            {"model": "gpt-c", "hidden": true},
+        ]));
+        assert_eq!(made.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["GPT-A", "gpt-b"]);
+        assert_eq!((made[0].efforts.len(), made[0].effort.as_str(), made[0].standard), (2, "medium", true));
+        assert!(made[1].efforts.is_empty());
+    }
 
     #[test]
     fn only_unknown_features_are_dropped() {

@@ -4,13 +4,13 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::{Cancel, Request, base64, process::Agent};
+use super::{Cancel, Model, Request, base64, process::Agent};
 use crate::data::Provider;
 
 const QUICK: Duration = Duration::from_secs(45);
 
 /// Start the agent and open a session. Returns the session id and models.
-fn connect(p: &Provider, model: &str, cancel: &Cancel) -> Result<(Agent, String, Vec<String>), String> {
+fn connect(p: &Provider, model: &str, cancel: &Cancel) -> Result<(Agent, String, Vec<Model>), String> {
     let mut args = p.args.clone();
     if !model.is_empty()
         && let Some(at) = args.iter().position(|a| a == "agent")
@@ -43,11 +43,10 @@ fn connect(p: &Provider, model: &str, cancel: &Cancel) -> Result<(Agent, String,
     let session = agent.call("session/new", open, cancel, QUICK, &mut |_| {})?;
     let id = session["sessionId"].as_str().ok_or("The assistant did not open a session")?.to_owned();
 
-    let models = [&session["models"], &info["_meta"]["modelState"]]
+    let offered = [&session["models"], &info["_meta"]["modelState"]]
         .into_iter()
-        .find_map(|m| m["availableModels"].as_array())
-        .map(|m| m.iter().filter_map(|m| m["modelId"].as_str().map(str::to_owned)).collect())
-        .unwrap_or_default();
+        .find(|m| m["availableModels"].is_array());
+    let models = offered.map(parse).unwrap_or_default();
     Ok((agent, id, models))
 }
 
@@ -93,6 +92,21 @@ pub fn run(req: &Request, cancel: &Cancel, text: &mut dyn FnMut(&str)) -> Result
     }
 }
 
+fn parse(offered: &Value) -> Vec<Model> {
+    let rows = offered["availableModels"].as_array().into_iter().flatten();
+    rows.filter_map(|m| {
+        let id = m["modelId"].as_str()?;
+        let name = m["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(id);
+        Some(Model {
+            id: id.into(),
+            name: name.into(),
+            standard: offered["currentModelId"] == id,
+            ..Model::default()
+        })
+    })
+    .collect()
+}
+
 /// The tool a session update reports, if it reports one starting.
 fn tool_name(update: &Value) -> Option<String> {
     if update["sessionUpdate"] != "tool_call" {
@@ -106,6 +120,6 @@ fn tool_name(update: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-pub fn probe(p: &Provider) -> Result<Vec<String>, String> {
+pub fn probe(p: &Provider) -> Result<Vec<Model>, String> {
     connect(p, "", &Cancel::default()).map(|(_, _, models)| models)
 }

@@ -125,6 +125,12 @@ pub enum Action {
     Ai(u64, AiEvent),
     SetProvider(String),
     SetModel(String),
+    /// A provider and one of its models.
+    PickModel(String, String),
+    /// How hard to think. Empty goes back to what is usual.
+    SetEffort(String),
+    /// A provider and one of its models, starred or no longer.
+    ToggleFavorite(String, String),
     ProbeProviders,
     ProviderStatus(String, Status),
 

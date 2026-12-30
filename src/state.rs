@@ -9,9 +9,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ai::Status,
+    ai::{Model, Status},
     color::Rgb,
-    data::{Tables, Theme},
+    data::{Provider, Tables, Theme},
     doc::{
         Book, FlowPage, Kind, PageText, bands,
         edit::{Edit, Look, Patch},
@@ -423,7 +423,12 @@ pub struct Recent {
 #[serde(default)]
 pub struct Settings {
     pub provider: String,
+    /// The model chosen for each provider, by their ids.
     pub models: BTreeMap<String, String>,
+    /// How hard to think, by provider.
+    pub efforts: BTreeMap<String, String>,
+    /// Starred models, as provider and model.
+    pub favorites: Vec<(String, String)>,
     pub mode: Mode,
     pub light_theme: String,
     pub dark_theme: String,
@@ -468,6 +473,8 @@ impl Default for Settings {
         Self {
             provider: "claude".into(),
             models: BTreeMap::new(),
+            efforts: BTreeMap::new(),
+            favorites: Vec::new(),
             mode: Mode::System,
             light_theme: "daylight".into(),
             dark_theme: "dusk".into(),
@@ -555,7 +562,7 @@ impl State {
         }
     }
 
-    pub fn provider(&self) -> &crate::data::Provider {
+    pub fn provider(&self) -> &Provider {
         self.tables.provider(&self.settings.provider)
     }
 
@@ -568,17 +575,44 @@ impl State {
         // HTTP servers need a name; the CLIs have their own default.
         use crate::data::Transport::*;
         match p.transport {
-            AnthropicHttp | OpenaiHttp => self.models().first().cloned().unwrap_or_default(),
+            AnthropicHttp | OpenaiHttp => self.models().into_iter().next().map(|m| m.id).unwrap_or_default(),
             _ => String::new(),
         }
     }
 
-    pub fn models(&self) -> Vec<String> {
-        let p = self.provider();
+    pub fn models(&self) -> Vec<Model> {
+        self.models_of(self.provider())
+    }
+
+    /// What a provider says it has, or what the tables know until it does.
+    pub fn models_of(&self, p: &Provider) -> Vec<Model> {
         match self.status.get(&p.id) {
             Some(s) if !s.models.is_empty() => s.models.clone(),
-            _ => p.models.clone(),
+            _ => p.models.iter().map(|id| Model::known(p, id)).collect(),
         }
+    }
+
+    /// The model that will answer, if it is known which one that is.
+    pub fn current_model(&self) -> Option<Model> {
+        let id = self.model();
+        let named = |m: &Model| if id.is_empty() { m.standard } else { m.id == id };
+        let listed = self.models().into_iter().find(named);
+        listed.or_else(|| (!id.is_empty()).then(|| Model::known(self.provider(), &id)))
+    }
+
+    /// How hard the model will think: as chosen, or else as is usual for it.
+    /// Empty when it cannot be told.
+    pub fn effort(&self) -> String {
+        let p = self.provider();
+        let model = self.current_model();
+        let (levels, usual) = model.as_ref().map_or((&p.efforts, ""), |m| (&m.efforts, m.effort.as_str()));
+        let chosen = self.settings.efforts.get(&p.id).map_or("", String::as_str);
+        let level = [chosen, usual, &p.effort].into_iter().find(|e| levels.iter().any(|l| l == e));
+        level.unwrap_or_default().to_owned()
+    }
+
+    pub fn is_favorite(&self, provider: &str, model: &str) -> bool {
+        self.settings.favorites.iter().any(|(p, m)| p == provider && m == model)
     }
 
     /// The colours to draw with: the theme, then what the reader changed.

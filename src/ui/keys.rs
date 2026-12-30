@@ -5,6 +5,7 @@ use promto_kit::{BarItem, BarMenu};
 
 use crate::{
     data::Tables,
+    ui::picker,
     menu::{Edit, Entry, Menu, Run},
 };
 
@@ -61,7 +62,12 @@ pub fn bind(tables: &Tables, cx: &mut App) {
         let context = KeyBindingContextPredicate::parse(context).ok()?;
         KeyBinding::load(&keys, Box::new(Invoke(run)), Some(context.into()), false, None, cx).ok()
     });
-    let bindings: Vec<_> = bindings.chain([KeyBinding::new("f10", OpenMenuBar, Some(CONTEXT))]).collect();
+    let models = (0..picker::SHORTCUTS).filter_map(|i| {
+        let context = KeyBindingContextPredicate::parse(picker::CONTEXT).ok()?;
+        let keys = format!("secondary-{}", i + 1);
+        KeyBinding::load(&keys, Box::new(picker::PickAt(i)), Some(context.into()), false, None, cx).ok()
+    });
+    let bindings: Vec<_> = bindings.chain(models).chain([KeyBinding::new("f10", OpenMenuBar, Some(CONTEXT))]).collect();
     cx.bind_keys(bindings);
 }
 
