@@ -318,6 +318,13 @@ impl SettingsView {
                 )
                 .item(
                     SettingItem::new(
+                        "Turn pages like paper",
+                        self.switch(|s| s.page_flip, |on| Action::Prefer(Preference::PageFlip(on)), true),
+                    )
+                    .description("Pages fold over when you go to another one. Scrolling is not affected."),
+                )
+                .item(
+                    SettingItem::new(
                         "Update automatically",
                         self.switch(|s| s.auto_update, |on| Action::Prefer(Preference::AutoUpdate(on)), true),
                     )

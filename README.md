@@ -112,6 +112,8 @@ on your machine.
   if there isn't one.
 - **Shows two pages at once:** side by side like an open book, for PDFs and scans, where
   the window has room (Ctrl+2).
+- **Turns pages like paper:** a page folds over when you go to another one. Switch it off
+  in **Settings › General**.
 - **Draws a roadmap:** what to learn first in a book, and where it leads.
 - **Edits PDFs:** change, add and mark text, in a copy. Your file is never changed.
 - **Remembers:** each book keeps its conversations with the assistant.

@@ -461,6 +461,8 @@ pub struct Settings {
     pub font_size: f32,
     /// Show drawn pages in pairs, where there is room.
     pub two_pages: bool,
+    /// Turn pages like paper instead of changing them at once.
+    pub page_flip: bool,
     pub language: String,
     pub assistant_open: bool,
     pub sidebar_open: bool,
@@ -496,6 +498,7 @@ impl Default for Settings {
             warmth: 0.0,
             font_size: 18.0,
             two_pages: false,
+            page_flip: true,
             language: "English".into(),
             assistant_open: true,
             sidebar_open: false,
