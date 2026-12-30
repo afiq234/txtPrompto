@@ -95,6 +95,79 @@ impl RenderOnce for Toast {
     }
 }
 
+/// News in the bottom left corner that leaves the rest of the window usable.
+/// Its children are what can be done about it.
+#[derive(IntoElement)]
+pub struct Popup {
+    title: SharedString,
+    note: SharedString,
+    bottom: Pixels,
+    children: Vec<AnyElement>,
+    dismiss: Click,
+}
+
+impl Popup {
+    pub fn new(
+        title: impl Into<SharedString>,
+        note: impl Into<SharedString>,
+        dismiss: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            note: note.into(),
+            bottom: px(24.0),
+            children: Vec::new(),
+            dismiss: Box::new(dismiss),
+        }
+    }
+
+    /// How far above the bottom of the window it sits.
+    pub fn bottom(mut self, bottom: Pixels) -> Self {
+        self.bottom = bottom;
+        self
+    }
+}
+
+impl ParentElement for Popup {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for Popup {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let p = cx.palette();
+        let (small, muted) = (p.small(), p.muted);
+        card(cx)
+            .id("popup")
+            .test_support()
+            .role(Role::Status)
+            .aria_label(self.title.clone())
+            .absolute()
+            .left(px(16.0))
+            .bottom(self.bottom)
+            .w(px(300.0))
+            .occlude()
+            .shadow_lg()
+            .p_3()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).child(self.title))
+                    .child(icon_button("popup-close", "x", "Close").on_click(self.dismiss)),
+            )
+            .child(div().text_size(small).text_color(muted).child(self.note))
+            .children(self.children)
+    }
+}
+
 /// What to show where there is nothing yet: a line, a hint, and what to do.
 #[derive(IntoElement)]
 pub struct EmptyState {

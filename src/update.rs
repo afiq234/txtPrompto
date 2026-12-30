@@ -14,7 +14,7 @@ use crate::{
     },
     light,
     state::{
-        Chat, Dialog, Editing, Face, Form, FormFor, Hit, MARK_COLORS, Message, Mode, OpenBook, Phase, Queue, Recent, Role,
+        Chat, Dialog, Editing, Face, Form, FormFor, Hit, MARK_COLORS, Message, Mode, Nudge, OpenBook, Phase, Queue, Recent, Role,
         Selection, Settings, State, Tab, Transcript, Zoom,
     },
 };
@@ -413,6 +413,7 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
                 sidebar_open: old.sidebar_open,
                 assistant_open: old.assistant_open,
                 last_version: old.last_version,
+                announced: old.announced,
                 ..Settings::default()
             };
             if let Some(before) = s.light.backlight_before.take() {
@@ -436,6 +437,8 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
             if s.settings.auto_update && idle {
                 s.upgrade.phase = Phase::Checking;
                 fx.push(Effect::CheckUpdate);
+            } else if matches!(s.upgrade.phase, Phase::Ready { .. }) {
+                nudge(s, Nudge::Forgotten, &mut fx);
             }
         }
         Action::Upgrade(phase) if !phase.busy() && std::mem::take(&mut s.upgrade.stale) => {
@@ -443,11 +446,14 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
             fx.push(Effect::CheckUpdate);
         }
         Action::Upgrade(phase) => {
-            // Whoever tries every build wants to know that there is one.
-            if s.settings.development_builds
-                && let Phase::Ready { version, .. } = &phase
-            {
-                s.notice = Some(format!("Version {version} is ready. Restart txtPromto to use it."));
+            if let Phase::Ready { version, .. } = &phase {
+                let known = s.settings.announced == *version;
+                if !known {
+                    s.settings.announced = version.clone();
+                    fx.push(Effect::SaveSettings);
+                }
+                nudge(s, if known { Nudge::Forgotten } else { Nudge::New }, &mut fx);
+                // The popup is the answer.
                 s.upgrade.asked = false;
             }
             if !phase.busy() && std::mem::take(&mut s.upgrade.asked) {
@@ -470,6 +476,8 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
                 }
             }
         }
+
+        Action::DismissNudge => s.upgrade.nudge = None,
 
         Action::Notice(text) => s.notice = Some(text),
         Action::DismissNotice => s.notice = None,
@@ -604,7 +612,7 @@ fn command(s: &mut State, cmd: Cmd, fx: &mut Vec<Effect>) {
             Phase::Unmanaged => {
                 s.notice = Some(format!("{} Newer versions are at {}", Phase::Unmanaged, crate::upgrade::RELEASES));
             }
-            phase @ Phase::Ready { .. } => s.notice = Some(phase.to_string()),
+            Phase::Ready { .. } => nudge(s, Nudge::Forgotten, fx),
             _ => {
                 s.upgrade.asked = true;
                 s.upgrade.phase = Phase::Checking;
@@ -615,6 +623,7 @@ fn command(s: &mut State, cmd: Cmd, fx: &mut Vec<Effect>) {
             if let Phase::Ready { version, file } = s.upgrade.phase.clone() {
                 fx.push(Effect::PrepareUpdate(file.clone()));
                 s.upgrade.phase = Phase::Installing { version, file };
+                s.upgrade.nudge = None;
             }
         }
         Cmd::About => s.dialog = Some(Dialog::About),
@@ -1095,6 +1104,7 @@ fn prefer(s: &mut State, choice: Preference, fx: &mut Vec<Effect>) {
                 Phase::Checking | Phase::Downloading { .. } => s.upgrade.stale = true,
                 // Also forgets a version of the other kind that was ready.
                 _ => {
+                    s.upgrade.nudge = None;
                     s.upgrade.phase = Phase::Checking;
                     fx.push(Effect::CheckUpdate);
                 }
@@ -1103,6 +1113,12 @@ fn prefer(s: &mut State, choice: Preference, fx: &mut Vec<Effect>) {
         Preference::Loading(how) => set.loading = how,
     }
     settle_theme(s, fx);
+}
+
+/// Say in the corner, for a minute, that a version is ready.
+fn nudge(s: &mut State, nudge: Nudge, fx: &mut Vec<Effect>) {
+    s.upgrade.nudge = Some(nudge);
+    fx.push(Effect::NudgeTimeout);
 }
 
 /// Work out which theme is in use from what should decide it.

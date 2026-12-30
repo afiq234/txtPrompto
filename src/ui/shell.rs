@@ -1,14 +1,14 @@
 //! The window: which parts show, how wide they are, and where keys go.
 
-use gpui_kit::{component::command::CommandState, prelude::*, *};
-use promto_kit::{ActivePalette, Toast, modal, split, veil};
+use gpui_kit::{component::{button::ButtonVariants, command::CommandState}, prelude::*, *};
+use promto_kit::{ActivePalette, Popup, Toast, chip, modal, split, veil};
 
 use super::{
     assistant::Assistant,
     dialogs,
     home::Home,
     keys::{self, Invoke, OpenMenuBar},
-    model::{AppModel, ModelEvent, act},
+    model::{AppModel, ModelEvent, act, on_click},
     panes::Panes,
     reader::Reader,
     settings::SettingsView,
@@ -26,6 +26,8 @@ use crate::{
 
 /// Below this width two panels leave no room for the page.
 const ROOM_FOR_BOTH: Pixels = px(860.0);
+/// Below this width a notice in the middle reaches the popup in the corner.
+const ROOM_FOR_POPUP: Pixels = px(1140.0);
 const SIDEBAR: &str = "sidebar-edge";
 const ASSISTANT: &str = "assistant-edge";
 
@@ -265,6 +267,17 @@ impl Render for Shell {
             let model = self.model.clone();
             Toast::new(text, move |_, _, cx| act(&model, Action::DismissNotice, cx))
         });
+        let popup = s.upgrade.nudge.map(|nudge| {
+            let above = if notice.is_some() && width < ROOM_FOR_POPUP { px(96.0) } else { px(24.0) };
+            let install = Cmd::InstallUpdate;
+            Popup::new(nudge.text(), s.upgrade.phase.to_string(), on_click(&self.model, || Action::DismissNudge))
+                .bottom(above)
+                .child(
+                    chip("popup-update", install.label())
+                        .primary()
+                        .on_click(on_click(&self.model, move || Action::Cmd(install))),
+                )
+        });
         let dropped = self.model.clone();
         div()
             .id("shell")
@@ -304,6 +317,7 @@ impl Render for Shell {
                     .text_size(px(22.0))
                     .child("Drop to open"),
             )
+            .children(popup)
             .children(self.dialog(window, cx))
             .children(notice)
             .when(amber > 0.0, |el| el.child(veil(style::hsla(AMBER).opacity(amber))))
