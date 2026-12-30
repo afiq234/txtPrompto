@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use txtpromto::{
     action::{Action, Cmd, Preference},
-    ai::{AiEvent, Status},
+    ai::{AiEvent, Model, Status},
     app,
     color::Rgb,
     data::Tables,
@@ -737,20 +737,84 @@ fn model_picker() {
         }
     });
     ui.open("tides.pdf");
-    ui.click("Claude");
-    ui.settle();
+    ui.click("Model: Claude");
     std::thread::sleep(Duration::from_millis(300));
     ui.settle();
-    for p in ["claude", "codex", "ollama"] {
-        let ready = p != "codex";
-        let detail = "codex is not installed. Install Codex (npm i -g @openai/codex), then run: codex login".into();
-        let models = if ready { vec!["one".to_owned(), "two".to_owned()] } else { vec![] };
-        ui.act(Action::ProviderStatus(p.into(), Status { ready, detail, models }));
-    }
+    let model = |id: &str, name: &str, standard, more| Model {
+        id: id.into(),
+        name: name.into(),
+        efforts: ["low", "medium", "high", "xhigh", "max"].map(String::from).to_vec(),
+        standard,
+        more,
+        ..Model::default()
+    };
+    let claude = vec![
+        model("opus", "Claude Opus 5.5", true, false),
+        model("sonnet", "Claude Sonnet 5.5", false, false),
+        model("fable", "Claude Fable 5.2", false, false),
+        Model { efforts: vec![], ..model("haiku", "Claude Haiku 5.5", false, false) },
+        model("claude-opus-5", "Claude Opus 5", false, true),
+    ];
+    let detail = "codex is not installed. Install Codex (npm i -g @openai/codex), then run: codex login";
+    let ready = |models| Status { ready: true, detail: String::new(), models };
+    ui.act(Action::ProviderStatus("claude".into(), ready(claude)));
+    ui.act(Action::ProviderStatus("ollama".into(), ready(vec![model("qwen3-vl", "qwen3-vl", false, false)])));
+    ui.act(Action::ProviderStatus("codex".into(), Status { detail: detail.into(), ..Status::default() }));
     ui.shot("models");
+    let now = |ui: &mut Ui| ui.read(|s| (s.settings.provider.clone(), s.model(), s.effort()));
+    let is = |p: &str, m: &str, e: &str| (p.to_owned(), m.to_owned(), e.to_owned());
+    assert!(ui.shows("Model: Opus 5.5 Medium"), "the usual model has its name");
+
+    ui.click("Claude Sonnet 5.5");
+    ui.click("Extra High");
+    assert_eq!(now(&mut ui), is("claude", "sonnet", "xhigh"));
+    assert!(ui.shows("Model: Sonnet 5.5 Extra High"));
+
+    // The shortcut is for the list, not for the size of the page.
+    ui.press("ctrl-4");
+    assert_eq!(now(&mut ui), is("claude", "haiku", ""), "a model without levels is sent none");
+    ui.shot("models-no-levels");
+    ui.press("ctrl-3");
+    assert_eq!(now(&mut ui), is("claude", "fable", "xhigh"), "the level is still known");
+
+    assert!(!ui.shows("Claude Opus 5"));
+    ui.click("Show more");
+    assert!(ui.shows("Claude Opus 5"));
+
+    // A star keeps a model without choosing it.
+    ui.click("Add to favorites: Claude Opus 5.5");
+    assert_eq!(now(&mut ui).1, "fable");
+    ui.click("Favorites");
+    assert!(ui.shows("Claude Opus 5.5") && !ui.shows("Claude Sonnet 5.5"));
+    ui.shot("models-favorites");
+    ui.click("Remove from favorites: Claude Opus 5.5");
+    assert!(ui.read(|s| s.settings.favorites.is_empty()));
+
+    // Looking at a provider does not choose it.
     ui.click("GPT (Codex)");
-    assert_eq!(ui.read(|s| s.settings.provider.clone()), "codex");
     ui.shot("models-setup");
+    assert_eq!(now(&mut ui).0, "claude");
+
+    ui.type_in("qwen");
+    ui.shot("models-search");
+    ui.press("enter");
+    assert_eq!(now(&mut ui), is("ollama", "qwen3-vl", ""));
+    assert!(!ui.shows("Search models"), "enter closes the list");
+    ui.shot("models-closed");
+}
+
+#[test]
+fn model_picker_fits_a_small_window() {
+    let mut ui = start_sized("daylight", 640.0, 480.0, |_, t| {
+        for p in &mut t.providers {
+            p.command = "no-such-program".into();
+        }
+    });
+    ui.click("Model: Claude");
+    ui.shot("models-small");
+    assert!(ui.shows("Reasoning") || ui.shows("Medium"));
+    ui.press("escape");
+    assert!(!ui.shows("Search models"));
 }
 
 #[test]

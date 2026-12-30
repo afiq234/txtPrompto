@@ -136,6 +136,10 @@ the menu under the question box.
 | OpenAI API | Web API | Set `OPENAI_API_KEY` |
 | xAI API | Web API | Set `XAI_API_KEY` |
 
+The menu lists each provider's models, with how hard the chosen one should think beside
+them. Star the ones you use most, type to search every provider, or press Ctrl+1 to
+Ctrl+9 for a model in the list.
+
 Keys can also be in `~/.config/txtpromto/keys.env` (`%APPDATA%\txtpromto\keys.env` on
 Windows), with lines like `OPENAI_API_KEY=...`. Make that file readable only by you.
 

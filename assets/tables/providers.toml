@@ -7,21 +7,31 @@
 #   anthropic-http  Anthropic Messages API
 #   openai-http     any OpenAI-compatible /chat/completions server, local or remote
 #
+# icon is a mark in assets/providers, or the name of any Lucide icon.
+#
+# models, efforts and effort (the usual one) stand in until the provider has
+# told us itself. A server that takes "reasoning_effort" but does not say so
+# can be given efforts here, such as efforts = ["low", "medium", "high"].
+#
 # The CLI rows use the sign-in you already have. Their args switch tools off:
 # the text of a book is untrusted, and a reader has no reason to run commands.
 
 [[row]]
 id = "claude"
 name = "Claude"
+icon = "claude"
 transport = "claude-cli"
 command = "claude"
 models = ["opus", "sonnet", "haiku", "fable"]
+efforts = ["low", "medium", "high", "xhigh", "max"]
+effort = "medium"
 vision = true
 setup = "Install Claude Code, then run: claude auth login"
 
 [[row]]
 id = "codex"
 name = "GPT (Codex)"
+icon = "openai"
 transport = "codex"
 command = "codex"
 args = [
@@ -44,6 +54,7 @@ setup = "Install Codex (npm i -g @openai/codex), then run: codex login"
 [[row]]
 id = "grok"
 name = "Grok"
+icon = "orbit"
 transport = "acp"
 command = "grok"
 args = ["--no-auto-update", "--disable-web-search", "--no-subagents", "agent", "--no-leader", "stdio"]
@@ -57,6 +68,7 @@ setup = "Install Grok (npm i -g @xai-official/grok), then run: grok login"
 [[row]]
 id = "ollama"
 name = "Ollama"
+icon = "ollama"
 transport = "openai-http"
 base_url = "http://localhost:11434/v1"
 local = true
@@ -67,6 +79,7 @@ setup = "Start Ollama, then pull a model: ollama pull qwen3-vl"
 [[row]]
 id = "lmstudio"
 name = "LM Studio"
+icon = "monitor"
 transport = "openai-http"
 base_url = "http://localhost:1234/v1"
 local = true
@@ -77,16 +90,20 @@ setup = "Open LM Studio and start its local server"
 [[row]]
 id = "anthropic-api"
 name = "Claude API"
+icon = "anthropic"
 transport = "anthropic-http"
 base_url = "https://api.anthropic.com/v1"
 key_env = "ANTHROPIC_API_KEY"
 models = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+efforts = ["low", "medium", "high", "xhigh", "max"]
+effort = "medium"
 vision = true
 setup = "Run: ant auth login (or set ANTHROPIC_API_KEY)"
 
 [[row]]
 id = "openai-api"
 name = "OpenAI API"
+icon = "openai"
 transport = "openai-http"
 base_url = "https://api.openai.com/v1"
 key_env = "OPENAI_API_KEY"
@@ -96,6 +113,7 @@ setup = "Set OPENAI_API_KEY"
 [[row]]
 id = "xai-api"
 name = "xAI API"
+icon = "orbit"
 transport = "openai-http"
 base_url = "https://api.x.ai/v1"
 key_env = "XAI_API_KEY"

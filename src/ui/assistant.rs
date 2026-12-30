@@ -18,6 +18,7 @@ use promto_kit::{ActivePalette, EmptyState, Loader, Row, card, choice, icon, ico
 
 use super::{
     model::{AppModel, act, on_click},
+    picker::{self, Picker},
     style::{icon_name, motion},
 };
 use crate::{
@@ -31,7 +32,7 @@ pub struct Assistant {
     model: Entity<AppModel>,
     draft: Entity<TextareaState>,
     scroll: ScrollHandle,
-    models: ScrollHandle,
+    picker: Entity<Picker>,
     models_open: bool,
     sessions: ScrollHandle,
     sessions_open: bool,
@@ -41,14 +42,19 @@ pub struct Assistant {
     said: usize,
     /// Stands in for every picture an answer asks for.
     blank: Arc<RenderImage>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl Assistant {
     pub fn new(model: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Enter sends; Shift+Enter starts a new line.
         let draft = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8).submit_on_enter(true));
+        let picker = cx.new(|cx| Picker::new(model.clone(), window, cx));
         let subscriptions = [
+            cx.subscribe(&picker, |this, _, _: &picker::Done, cx| {
+                this.models_open = false;
+                cx.notify();
+            }),
             cx.observe_in(&model, window, Self::follow),
             cx.subscribe(&draft, |this, draft, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
@@ -64,7 +70,7 @@ impl Assistant {
             model,
             draft,
             scroll: ScrollHandle::new(),
-            models: ScrollHandle::new(),
+            picker,
             models_open: false,
             sessions: ScrollHandle::new(),
             sessions_open: false,
@@ -323,22 +329,22 @@ impl Assistant {
     }
 
     fn model_menu(&self, s: &State, cx: &Context<Self>) -> impl IntoElement {
-        let (provider, model) = (&s.provider().name, s.model());
-        let name = if model.is_empty() { provider.clone() } else { format!("{provider} · {model}") };
-        let name: String = name.chars().take(34).collect();
-        let (this, scroll) = (self.model.clone(), self.models.clone());
+        let picker = self.picker.clone();
         Popover::new("models")
             .anchor(Anchor::BottomLeft)
+            .p_0()
             .open(self.models_open)
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+            .track_focus(&picker.read(cx).focus_handle(cx))
+            .on_open_change(cx.listener(|this, open: &bool, window, cx| {
                 this.models_open = *open;
                 if *open {
                     this.model.update(cx, |m, cx| m.probe(cx));
+                    this.picker.update(cx, |p, cx| p.reset(window, cx));
                 }
                 cx.notify();
             }))
-            .trigger(Button::new("model-button").ghost().small().compact().label(name).dropdown_caret(true))
-            .content(move |_, _, cx| model_list(&this, &scroll, cx))
+            .trigger(picker::button(s, cx))
+            .content(move |_, _, _| picker.clone())
     }
 }
 
@@ -409,53 +415,6 @@ fn ago(now: u64, then: u64) -> String {
         1440..2880 => "1 day ago".into(),
         _ => format!("{} days ago", minutes / 1440),
     }
-}
-
-/// Every provider with its state, then the models of the chosen one.
-fn model_list(model: &Entity<AppModel>, scroll: &ScrollHandle, cx: &App) -> impl IntoElement + use<> {
-    let s = &model.read(cx).state;
-    let p = cx.palette();
-    let now = s.provider();
-    let providers = s.tables.providers.iter().map(|row| {
-        let note = match s.status.get(&row.id) {
-            None => "Checking",
-            Some(st) if !st.ready => "Set up",
-            Some(_) if row.local => "On this computer",
-            Some(_) => "Ready",
-        };
-        let on = row.id == now.id;
-        let id = row.id.clone();
-        Row::new(SharedString::from(format!("provider-{id}")), row.name.clone())
-            .icon(if on { "check" } else { "circle" })
-            .note(note)
-            .selected(on)
-            .on_click(on_click(model, move || Action::SetProvider(id.clone())))
-    });
-    let list = div().w(px(330.0)).flex().flex_col().children(providers).child(
-        div().my_2().h(px(1.0)).flex_none().bg(p.border),
-    );
-    let small = || div().px_2().text_size(p.small()).text_color(p.muted);
-    if let Some(st) = s.status.get(&now.id).filter(|st| !st.ready) {
-        return list.child(small().child(st.detail.clone()));
-    }
-    let chosen = s.settings.models.get(&now.id).map_or("", String::as_str);
-    let names = std::iter::once(String::new()).chain(s.models());
-    let rows = names.enumerate().map(|(i, name)| {
-        let label = if name.is_empty() { "Default".to_owned() } else { name.clone() };
-        Row::new(("model", i), label)
-            .selected(chosen == name)
-            .on_click(on_click(model, move || Action::SetModel(name.clone())))
-    });
-    list.child(small().child(format!("{} model", now.name))).child(
-        div()
-            .id("model-names")
-            .max_h(px(210.0))
-            .overflow_y_scroll()
-            .track_scroll(scroll)
-            .flex()
-            .flex_col()
-            .children(rows),
-    )
 }
 
 fn reader_says(m: &Message, cx: &App) -> impl IntoElement {

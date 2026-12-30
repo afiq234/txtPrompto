@@ -29,6 +29,8 @@ pub struct Request {
     pub provider: Provider,
     /// Empty lets the provider choose.
     pub model: String,
+    /// How hard to think. Empty leaves it to the provider.
+    pub effort: String,
     pub system: String,
     /// Ends with the reader's turn.
     pub turns: Vec<Turn>,
@@ -48,7 +50,59 @@ pub struct Status {
     pub ready: bool,
     /// Shown when not ready: what to do about it.
     pub detail: String,
-    pub models: Vec<String>,
+    pub models: Vec<Model>,
+}
+
+/// One model a provider offers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Model {
+    /// What the provider calls it.
+    pub id: String,
+    /// What people call it.
+    pub name: String,
+    /// How hard it can be asked to think, least first. Empty if it cannot.
+    pub efforts: Vec<String>,
+    /// How hard it thinks when not asked. Empty if the provider did not say.
+    pub effort: String,
+    /// The one the provider uses when none is named.
+    pub standard: bool,
+    /// Older or rarer, so not shown at first.
+    pub more: bool,
+}
+
+impl Model {
+    /// What can be said about a model from its id and the tables alone.
+    pub fn known(p: &Provider, id: &str) -> Self {
+        let claude = matches!(p.transport, Transport::ClaudeCli | Transport::AnthropicHttp);
+        let name = if claude { claude_name(id) } else { id.to_owned() };
+        Self { id: id.to_owned(), name, efforts: p.efforts.clone(), ..Self::default() }
+    }
+
+    /// The name without the maker, for places where that is already clear.
+    pub fn short(&self) -> &str {
+        self.name.strip_prefix("Claude ").unwrap_or(&self.name)
+    }
+}
+
+/// "claude-opus-5-5" is Claude Opus 5.5, and "opus" is Claude Opus.
+fn claude_name(id: &str) -> String {
+    let mut name = String::from("Claude");
+    let mut number = false;
+    // A date at the end is not part of the version.
+    for part in id.trim_start_matches("claude-").split('-').filter(|p| p.len() < 8 || p.parse::<u32>().is_err()) {
+        let digits = part.parse::<u32>().is_ok();
+        name.push(if digits && number { '.' } else { ' ' });
+        number = digits;
+        let mut letters = part.chars();
+        name.extend(letters.next().into_iter().flat_map(char::to_uppercase));
+        name.push_str(letters.as_str());
+    }
+    name
+}
+
+/// A list of words in JSON, such as effort levels.
+fn words(v: &serde_json::Value) -> Vec<String> {
+    v.as_array().into_iter().flatten().filter_map(|w| w.as_str().map(str::to_owned)).collect()
 }
 
 /// Set from the UI to stop a run.
@@ -124,4 +178,21 @@ fn stray_tool(name: &str) -> String {
 fn base64(bytes: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::claude_name;
+
+    #[test]
+    fn claude_ids_read_as_names() {
+        for (id, name) in [
+            ("claude-opus-5-5", "Claude Opus 5.5"),
+            ("claude-sonnet-5", "Claude Sonnet 5"),
+            ("claude-haiku-4-5-20251001", "Claude Haiku 4.5"),
+            ("opus", "Claude Opus"),
+        ] {
+            assert_eq!(claude_name(id), name);
+        }
+    }
 }
