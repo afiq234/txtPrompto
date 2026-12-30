@@ -91,6 +91,7 @@ import -window root "$shots/update-ready.png"
 xdotool windowfocus --sync "$(window | head -1)"
 xdotool key ctrl+q
 check "closing the app installs it" updated
+check "it showed what is new, once" grep -q '"notes_seen": *[1-9]' "$HOME/.local/share/txtpromto/settings.json"
 check "a changed icon gets a new name" new_icon
 check "the old icon is gone" no test -e "$first_icon"
 check "and does not open it again" no pgrep -f "$app/txtpromto"

@@ -13,6 +13,7 @@ use crate::{
         edit::{Edit, Look, Mark, Restyle},
     },
     light,
+    news::news,
     state::{
         Chat, Dialog, Editing, Face, Form, FormFor, Hit, MARK_COLORS, Message, Mode, Nudge, OpenBook, Phase, Queue, Recent, Role,
         Selection, Settings, State, Tab, Transcript, Zoom,
@@ -435,6 +436,7 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
                 sidebar_open: old.sidebar_open,
                 assistant_open: old.assistant_open,
                 last_version: old.last_version,
+                notes_seen: old.notes_seen,
                 announced: old.announced,
                 ..Settings::default()
             };
@@ -448,9 +450,13 @@ pub fn update(s: &mut State, action: Action) -> Vec<Effect> {
         Action::Started(version) => {
             let before = std::mem::replace(&mut s.settings.last_version, version.clone());
             if before != version {
+                let seen = std::mem::replace(&mut s.settings.notes_seen, news().len());
                 fx.push(Effect::SaveSettings);
-                if !before.is_empty() {
-                    s.notice = Some(format!("Updated to version {version}."));
+                match news().unseen(seen) {
+                    // The first start of all: everything is new, so nothing is.
+                    _ if before.is_empty() => {}
+                    0 => s.notice = Some(format!("Updated to version {version}.")),
+                    count => s.dialog = Some(Dialog::WhatsNew(count)),
                 }
             }
         }
@@ -648,6 +654,7 @@ fn command(s: &mut State, cmd: Cmd, fx: &mut Vec<Effect>) {
                 s.upgrade.nudge = None;
             }
         }
+        Cmd::WhatsNew => s.dialog = Some(Dialog::WhatsNew(news().len())),
         Cmd::About => s.dialog = Some(Dialog::About),
         Cmd::Escape => {
             if s.dialog.take().is_some() {

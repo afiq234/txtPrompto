@@ -77,7 +77,10 @@ When a new version is ready, a popup in the bottom left corner says so for a min
 until you close it. The round arrow stays until you update. The popup comes back as
 a reminder every four hours, and when you open the app again without having updated.
 
-You can switch this off in **Settings › General**, or look yourself with
+The first time a new version opens, it shows what changed since the one you had. To read
+that again, choose **Help › What's New**.
+
+You can switch updates off in **Settings › General**, or look yourself with
 **Help › Check for Updates**.
 
 ### Development builds
@@ -285,8 +288,10 @@ To send a change:
 
 1. Fork the repository and create a branch from `development`.
 2. Make your change, and add a test if it changes behaviour.
-3. Run `cargo test`. Add `-j2` if your computer is short on memory.
-4. Open a pull request that says what changed and why.
+3. If readers will notice it, add a line at the top of the newest version in
+   [`CHANGELOG.md`](CHANGELOG.md). The app shows it to them after the update.
+4. Run `cargo test`. Add `-j2` if your computer is short on memory.
+5. Open a pull request that says what changed and why.
 
 For a large change, open an issue first so we can agree on the approach.
 
@@ -313,7 +318,7 @@ terminal: `cargo run --release --example ask -- claude`.
 
 ### Release a version
 
-1. Raise `version` in `Cargo.toml` on `development`.
+1. Raise `version` in `Cargo.toml` on `development`, and give it a section in `CHANGELOG.md`.
 2. Merge `development` into `main`.
 
 GitHub then tests it on Linux and Windows, installs, updates and removes it there, and

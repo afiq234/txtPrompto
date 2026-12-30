@@ -258,6 +258,10 @@ impl Shell {
                 modal("shortcuts-dialog", shape(520.0, 600.0), dialogs::shortcuts(&self.model, cx), close, cx)
                     .into_any_element()
             }
+            Dialog::WhatsNew(count) => {
+                let notes = dialogs::whats_new(&self.model, count, room, cx);
+                modal("whats-new-dialog", shape(520.0, 0.0), notes, close, cx).into_any_element()
+            }
             Dialog::About => {
                 modal("about-dialog", shape(440.0, 0.0), dialogs::about(&self.model, cx), close, cx).into_any_element()
             }

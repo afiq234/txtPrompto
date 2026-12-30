@@ -140,6 +140,8 @@ pub enum Dialog {
     Settings,
     CommandPalette,
     Shortcuts,
+    /// What changed: this many of the newest notes.
+    WhatsNew(usize),
     About,
 }
 
@@ -479,6 +481,8 @@ pub struct Settings {
     pub development_builds: bool,
     /// The version that ran last, to tell when an update came in between.
     pub last_version: String,
+    /// How many notes in `CHANGELOG.md` there were then.
+    pub notes_seen: usize,
     /// The version the reader was last told is ready, to remind them the next time.
     pub announced: String,
     pub loading: Loading,
@@ -521,6 +525,7 @@ impl Default for Settings {
             auto_update: true,
             development_builds: crate::upgrade::DEVELOPMENT,
             last_version: String::new(),
+            notes_seen: 0,
             announced: String::new(),
             loading: Loading::Fox,
             backlight: false,

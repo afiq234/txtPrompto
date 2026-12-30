@@ -1455,3 +1455,38 @@ fn the_update_popup_closes_by_hand_or_after_a_minute() {
     ui.click("Close");
     assert!(!ui.shows(new));
 }
+
+#[test]
+fn what_is_new_shows_after_an_update() {
+    for (theme, h) in [("midnight", 800.0), ("daylight", 480.0)] {
+        let mut ui = start_sized(theme, 1280.0, h, |s, _| {
+            s.last_version = "0.1.0".into();
+            s.notes_seen = txtpromto::news::news().len() - 2;
+        });
+        ui.act(Action::Started("0.2.0".into()));
+        assert_eq!(ui.read(|s| s.dialog), Some(Dialog::WhatsNew(2)));
+        ui.shot(&format!("whats-new-{theme}"));
+        ui.click("Close");
+        assert_eq!(ui.read(|s| s.dialog), None);
+
+        // All of it, from the menu. It must fit a low window too.
+        ui.act(Action::Cmd(Cmd::WhatsNew));
+        let top = ui.shot(&format!("whats-new-all-{theme}"));
+        let at = point(px(640.0), px(h / 2.0));
+        ui.with(|window, cx| {
+            window.pointer_move(at, None, cx);
+            let delta = ScrollDelta::Pixels(point(px(0.0), px(-2000.0)));
+            let event = ScrollEvent { position: at, delta, ..Default::default() };
+            window.dispatch_event(event.to_platform_input(), cx);
+        });
+        ui.settle();
+        // Left of the scrollbar.
+        let words = |img: &image::RgbaImage| {
+            let k = img.width() / 1280;
+            image::imageops::crop_imm(img, 400 * k, 0, 440 * k, img.height()).to_image()
+        };
+        assert!(words(&top) != words(&ui.shot(&format!("whats-new-end-{theme}"))), "it scrolls");
+        ui.press("escape");
+        assert_eq!(ui.read(|s| s.dialog), None);
+    }
+}

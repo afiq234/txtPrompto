@@ -15,6 +15,7 @@ use txtpromto::{
         flow,
     },
     menu::{Edit, Entry, Run, menus},
+    news::{News, news},
     light::{Reading, Source, clock_lux},
     state::{BookMemory, Dialog, Face, Loading, Mode, Nudge, Phase, Selection, Settings, State},
     ui::keys::keystroke,
@@ -816,13 +817,45 @@ fn development_builds_are_announced() {
 #[test]
 fn the_first_start_after_an_update_says_so() {
     let mut s = state();
-    let mut start = |v: &str| {
-        let saves = update(&mut s, Action::Started(v.into())).iter().any(|e| matches!(e, Effect::SaveSettings));
-        (s.notice.take(), saves)
+    let start = |s: &mut State, v: &str| {
+        let saves = update(s, Action::Started(v.into())).iter().any(|e| matches!(e, Effect::SaveSettings));
+        (s.notice.take(), s.dialog.take(), saves)
     };
-    assert_eq!(start("0.2.0 build 56"), (None, true), "nothing to compare with yet");
-    assert_eq!(start("0.2.0 build 57"), (Some("Updated to version 0.2.0 build 57.".into()), true));
-    assert_eq!(start("0.2.0 build 57"), (None, false));
+    let all = news().len();
+    assert_eq!(start(&mut s, "0.2.0 build 56"), (None, None, true), "nothing to compare with yet");
+    assert_eq!(s.settings.notes_seen, all);
+    let said = Some("Updated to version 0.2.0 build 57.".into());
+    assert_eq!(start(&mut s, "0.2.0 build 57"), (said, None, true), "it has no notes of its own");
+    assert_eq!(start(&mut s, "0.2.0 build 57"), (None, None, false));
+
+    // This one brought two notes.
+    s.settings.notes_seen = all - 2;
+    assert_eq!(start(&mut s, "0.2.0 build 58"), (None, Some(Dialog::WhatsNew(2)), true));
+    assert_eq!(start(&mut s, "0.2.0 build 58"), (None, None, false), "once is enough");
+    update(&mut s, Action::ResetSettings);
+    assert_eq!(start(&mut s, "0.2.0 build 58"), (None, None, false), "also after a reset");
+
+    // From a copy that kept no count.
+    s.settings.notes_seen = 0;
+    let newest = news().unseen(0);
+    assert_eq!(start(&mut s, "0.2.0 build 59"), (None, Some(Dialog::WhatsNew(newest)), true));
+
+    update(&mut s, Action::Cmd(Cmd::WhatsNew));
+    assert_eq!(s.dialog, Some(Dialog::WhatsNew(all)));
+}
+
+#[test]
+fn notes_are_told_by_how_many_were_shown() {
+    let news = News::parse("# New\n<!-- Not\n     this -->\n## 2.0\n\n- **C.** c\n- B\n\n## 1.0\n\n- A\n");
+    assert_eq!((news.len(), news.0[2].version.as_str()), (3, "1.0"));
+    assert_eq!([0, 1, 2, 3, 9].map(|seen| news.unseen(seen)), [2, 2, 1, 0, 0]);
+    assert_eq!(news.markdown(2), "- **C.** c\n- B\n");
+    assert_eq!(news.markdown(9), "\n### Version 2.0\n\n- **C.** c\n- B\n\n### Version 1.0\n\n- A\n");
+}
+
+#[test]
+fn this_version_has_notes() {
+    assert_eq!(news().0[0].version, env!("CARGO_PKG_VERSION"), "add its section to CHANGELOG.md");
 }
 
 #[test]

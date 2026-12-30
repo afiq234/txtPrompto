@@ -15,6 +15,7 @@ pub mod data;
 pub mod doc;
 pub mod light;
 pub mod menu;
+pub mod news;
 pub mod runtime;
 pub mod state;
 pub mod ui;
